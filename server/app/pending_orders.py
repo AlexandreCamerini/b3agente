@@ -291,8 +291,8 @@ async def executar_pendentes(conn, user_id, price_getter, agora=None) -> list:
                             # extraí-lo de lá para virar destino do toque.
                             "time": store.now_str(), "kind": "warn", "tag": "pendente-cancelada", "t": t,
                             "text": (f"Ordem pendente de compra ({alvo['qty']} {t}) cancelada na abertura: "
-                                     f"o preço subiu de R$ {alvo['precoReferencia']:.2f} para "
-                                     f"R$ {preco:.2f} e o caixa reservado não cobriu o custo. O caixa "
+                                     f"o preço subiu de R$ {skill_ref.num_br(alvo['precoReferencia'])} para "
+                                     f"R$ {skill_ref.num_br(preco)} e o caixa reservado não cobriu o custo. O caixa "
                                      "reservado voltou integralmente."),
                         })
                     else:
@@ -323,7 +323,7 @@ async def executar_pendentes(conn, user_id, price_getter, agora=None) -> list:
                         eventos.append({
                             "time": store.now_str(), "kind": "buy", "tag": "pendente-executada", "t": t,
                             "text": (f"Ordem pendente de compra executada: {alvo['qty']} {t} a "
-                                     f"R$ {preco:.2f} (fonte: {fonte or '?'})."),
+                                     f"R$ {skill_ref.num_br(preco)} (fonte: {fonte or '?'})."),
                         })
                         if rev is not None:
                             cfg = store.get(conn, "config", user_id=user_id)
@@ -350,7 +350,7 @@ async def executar_pendentes(conn, user_id, price_getter, agora=None) -> list:
                     eventos.append({
                         "time": store.now_str(), "kind": "buy", "tag": "pendente-executada", "t": t,
                         "text": (f"Ordem pendente de venda executada: {alvo['qty']} {t} a "
-                                 f"R$ {preco:.2f} (fonte: {fonte or '?'})."),
+                                 f"R$ {skill_ref.num_br(preco)} (fonte: {fonte or '?'})."),
                     })
         except Exception as e:  # noqa: BLE001 — falha de UMA ordem não derruba as demais
             with ORDER_LOCK:

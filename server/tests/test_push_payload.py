@@ -157,7 +157,7 @@ def test_ciclo_no_stop_carrega_ticker_tag_e_pnl_do_motor():
     historico = store.get(c, "history", user_id="u1")
     assert ev["pnl"] == historico[0]["pnl"]
     assert "Resultado realizado" in ev["text"]
-    assert f"R$ {historico[0]['pnl']:+.2f}" in ev["text"]
+    assert f"R$ {skill_ref.num_br_sinal(historico[0]['pnl'])}" in ev["text"]  # NOTA 261128 (B4): vírgula decimal
 
 
 def test_ciclo_no_alvo_marca_a_tag_do_alvo():
@@ -189,7 +189,8 @@ def test_pnl_vem_do_RETORNO_de_store_sell_nao_de_recomposicao():
     um `grep` no critério de aceite não roda no CI."""
     assert _SRC_AGENT.count("pnl = store.sell(") == 1, \
         "o pnl tem que vir do RETORNO de store.sell (store.py:650)"
-    assert "Resultado realizado: R$ {pnl:+.2f}" in _SRC_AGENT, \
+    # NOTA 261128 (B4): mesmo pnl, agora em vírgula decimal (num_br_sinal).
+    assert "Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}" in _SRC_AGENT, \
         "o texto formata o pnl recebido, não um recomposto"
     entre = _SRC_AGENT.split("pnl = store.sell(")[1].split("events.append")[0]
     assert 'pos["avg"]' not in entre, \

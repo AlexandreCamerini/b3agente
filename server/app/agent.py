@@ -457,14 +457,14 @@ def nivel_trailing(mode: str, price: float, par: dict, ctx: dict = None):
         if not atr or atr <= 0:
             return _percentual(" (sem ATR disponível — critério técnico indisponível)")
         k = par.get("trailingAtrMult") or ATR_MULT_DEFAULT
-        return round(price - k * atr, 2), f"{k:.1f}× o ATR(14) de R$ {atr:.2f} abaixo do preço"
+        return round(price - k * atr, 2), f"{k:.1f}× o ATR(14) de R$ {skill_ref.num_br(atr)} abaixo do preço"
 
     if mode == "estrutura":
         n = int(par.get("trailingLookback") or LOOKBACK_DEFAULT)
         minima = _minima_recente(ctx.get("candles"), n)
         if minima is None:
             return _percentual(" (sem candles disponíveis — critério técnico indisponível)")
-        return round(minima, 2), f"na mínima das últimas {n} velas (R$ {minima:.2f})"
+        return round(minima, 2), f"na mínima das últimas {n} velas (R$ {skill_ref.num_br(minima)})"
 
     return _percentual()
 
@@ -566,8 +566,8 @@ def avaliar_alvo_dinamico(price: float, pos: dict, ctx: dict = None):
     rr = _rr(avg, base, novo_alvo)
     if rr is None or rr < RR_MINIMO:
         return None, None
-    return novo_alvo, (f"extensão {usadas + 1}/{MAX_ALVO_EXTENSOES}: alvo levado a R$ {novo_alvo:.2f} "
-                        f"({ALVO_ATR_MULT:.1f}× o ATR(14) de R$ {atr:.2f} além do alvo batido; R:R {rr:.1f}:1)")
+    return novo_alvo, (f"extensão {usadas + 1}/{MAX_ALVO_EXTENSOES}: alvo levado a R$ {skill_ref.num_br(novo_alvo)} "
+                        f"({ALVO_ATR_MULT:.1f}× o ATR(14) de R$ {skill_ref.num_br(atr)} além do alvo batido; R:R {rr:.1f}:1)")
 
 
 # ---------------------------------------------------------------------------
@@ -655,7 +655,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
                 # PUT de proteção vencida — crédito do intrínseco, pode ser
                 # zero (perda total do prêmio: o resultado comum, Plano 04).
                 texto = (f"Vencimento: put de proteção {pos['id']} ({underlying}) liquidada "
-                         f"pelo intrínseco. Resultado realizado: R$ {pnl:+.2f}.")
+                         f"pelo intrínseco. Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
             else:
                 intrinseco = intrinseco_opcao(pos, float(spot))
                 if intrinseco > 0:
@@ -685,7 +685,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
             _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)
             events.append({"time": _now_str(), "kind": "warn",
                            "text": f"Vencimento: {pos['id']} ({pos.get('underlying')}) liquidado pelo "
-                                   f"intrínseco (R$ {intrinseco:.2f}/ação)."})
+                                   f"intrínseco (R$ {skill_ref.num_br(intrinseco)}/ação)."})
             continue
         if somente_vencimento:
             continue  # nunca entra em trailing/stop/alvo de opção fora do pregão
@@ -701,7 +701,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
             if novo is not None and novo > pos["stop"]:
                 store.set_option_position(conn, pos["id"], stop=novo, has_stop=True, user_id=scope)
                 events.append({"time": _now_str(), "kind": "info",
-                               "text": f"Trailing: stop de {pos['id']} ajustado para R$ {novo:.2f} ({criterio})."})
+                               "text": f"Trailing: stop de {pos['id']} ajustado para R$ {skill_ref.num_br(novo)} ({criterio})."})
                 pos = {**pos, "stop": novo}
         breach_stop = par["rules"]["stop"] and pos.get("stop") is not None and price <= pos["stop"]
         hit_alvo = par["rules"]["alvo"] and pos.get("alvo") is not None and price >= pos["alvo"]
@@ -713,7 +713,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
         valor_op = price * (pos.get("qty") or 0)
         if par["mode"] != "executar":
             events.append({"time": _now_str(), "kind": "warn",
-                           "text": f"Sinal do agente: opção {pos['id']} com {motivo} atingido (R$ {price:.2f}). "
+                           "text": f"Sinal do agente: opção {pos['id']} com {motivo} atingido (R$ {skill_ref.num_br(price)}). "
                                    f"Modo 'apenas sinalizar' — nenhuma operação feita."})
             continue
         if _ops_today(ag) + executed >= par["maxOpsDia"]:
@@ -723,8 +723,8 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
             continue
         if par["maxValorOp"] > 0 and valor_op > par["maxValorOp"]:
             events.append({"time": _now_str(), "kind": "warn",
-                           "text": f"Teto por operação (R$ {par['maxValorOp']:.2f}) excedido em {pos['id']} "
-                                   f"(R$ {valor_op:.2f}). Registrado, sem execução."})
+                           "text": f"Teto por operação (R$ {skill_ref.num_br(par['maxValorOp'])}) excedido em {pos['id']} "
+                                   f"(R$ {skill_ref.num_br(valor_op)}). Registrado, sem execução."})
             continue
         store.sell_option(conn, pos["id"], price, user_id=scope, motivo=motivo, origem="automatico")  # ADR-012 (Fase 3)
         executed += 1
@@ -739,7 +739,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
         # desta tag.
         events.append({"time": _now_str(), "kind": "buy", "tag": "protecao-opcao",
                        "text": f"Proteção simulada: opção {pos['id']} ({pos.get('underlying')}) vendida "
-                               f"({motivo} atingido) a R$ {price:.2f}."})
+                               f"({motivo} atingido) a R$ {skill_ref.num_br(price)}."})
     return executed
 
 
@@ -874,8 +874,8 @@ async def _avaliar_entradas(conn, scope, ag, par, app_mode, positions, executed:
         valor_op = qty * price
         if par["maxValorOp"] > 0 and valor_op > par["maxValorOp"]:
             events.append({"time": _now_str(), "kind": "warn",
-                           "text": f"Teto por operação (R$ {par['maxValorOp']:.2f}) excedido na entrada "
-                                   f"automática de {ticker} (R$ {valor_op:.2f}). Registrado, sem execução."})
+                           "text": f"Teto por operação (R$ {skill_ref.num_br(par['maxValorOp'])}) excedido na entrada "
+                                   f"automática de {ticker} (R$ {skill_ref.num_br(valor_op)}). Registrado, sem execução."})
             continue
         store.buy(conn, ticker, qty, price, user_id=scope, meta={"setup": r.get("setup")}, origem="automatico",  # ADR-012 (Fase 3)
                   marcos={"stop": stop, "alvo": alvo})
@@ -886,7 +886,7 @@ async def _avaliar_entradas(conn, scope, ag, par, app_mode, positions, executed:
         events.append({"time": _now_str(), "kind": "buy", "t": ticker, "tag": "entrada-auto",
                        "preco": price, "qty": qty, "pctCaixa": par["allocPct"],   # 261127: corpo curto do push
                        "text": f"Entrada automática: {ticker} comprado ({qty} ações, "
-                               f"{par['allocPct']:.0f}% do caixa) a R$ {price:.2f} — gatilho de entrada "
+                               f"{par['allocPct']:.0f}% do caixa) a R$ {skill_ref.num_br(price)} — gatilho de entrada "
                                f"atingido."})
         events.append({"time": _now_str(), "kind": "info", "t": ticker,
                        "text": skill_ref.marcos_plano_txt(
@@ -1252,7 +1252,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                             _modo_txt, info_n, ticker=pos["t"], stop=skill_ref.num_br(novo),
                             atr=skill_ref.num_br((ctx_p or {}).get("atr") or 0))
                     else:
-                        texto_g = f"Trailing: stop de {pos['t']} ajustado para R$ {novo:.2f} ({info_n})."
+                        texto_g = f"Trailing: stop de {pos['t']} ajustado para R$ {skill_ref.num_br(novo)} ({info_n})."
                     # `marcoMotor` (Fase 51): campo ESTRUTURADO para a família 2 do card "Seu dia na bolsa" — o card nunca lê `text`. Sem `t` nem `tag` de propósito: `t` mudaria o roteamento do toque do push e `tag` a classe do evento (`classe_do_evento` segue recebendo None para este evento, como antes).
                     events.append({"time": _now_str(), "kind": "info", "text": texto_g,
                                    "marcoMotor": {"tipo": "breakeven" if info_n == "gestao_breakeven" else "stop_subiu",
@@ -1284,7 +1284,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
         valor_op = price * (pos.get("qty") or 0)
         if par["mode"] != "executar":
             events.append({"time": _now_str(), "kind": "warn",
-                           "text": f"Sinal do agente: {pos['t']} com {motivo} (R$ {price:.2f}). Modo 'apenas sinalizar' — nenhuma operação feita."})
+                           "text": f"Sinal do agente: {pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}). Modo 'apenas sinalizar' — nenhuma operação feita."})
             continue
         # quick 261021-spd: posição 100% travada como lastro de CALL coberta
         # não tem o que vender. Antes o ciclo chamava `store.sell` a cada tick,
@@ -1296,7 +1296,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
         if livre <= 0:
             events.extend(_avisar_lastro_travado(
                 conn, scope, pos["t"],
-                f"{pos['t']} com {motivo} (R$ {price:.2f}): nenhuma venda foi feita porque "
+                f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda foi feita porque "
                 f"{pos.get('qtyTravada')} ação(ões) estão travadas como lastro de uma CALL "
                 f"coberta aberta — recompre a call para liberar. Nada foi debitado do teto "
                 f"diário de operações. Este aviso aparece uma vez por dia."))
@@ -1307,7 +1307,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             continue
         if par["maxValorOp"] > 0 and valor_op > par["maxValorOp"]:
             events.append({"time": _now_str(), "kind": "warn",
-                           "text": f"Teto por operação (R$ {par['maxValorOp']:.2f}) excedido em {pos['t']} (R$ {valor_op:.2f}). Registrado, sem execução."})
+                           "text": f"Teto por operação (R$ {skill_ref.num_br(par['maxValorOp'])}) excedido em {pos['t']} (R$ {skill_ref.num_br(valor_op)}). Registrado, sem execução."})
             continue
         # 260824-i45 (item 3): o `pnl` vem do RETORNO de `store.sell`
         # (`store.py:650`), o motor determinístico — recompor
@@ -1351,7 +1351,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                 _motivo_nao = ("o motor recusou a venda — as ações estão travadas como "
                                "lastro de uma CALL coberta aberta")
             events.append({"time": _now_str(), "kind": "warn", "t": pos["t"],
-                           "text": (f"{pos['t']} com {motivo} (R$ {price:.2f}): nenhuma venda "
+                           "text": (f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda "
                                     f"foi feita porque {_motivo_nao}. Nada foi debitado do "
                                     f"teto diário de operações.")})
             continue
@@ -1360,11 +1360,11 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
         if livre < (pos.get("qty") or 0):
             # parcial: o motor vendeu só o livre (`livre` lido dele antes da venda)
             _txt = (f"Proteção simulada: {pos['t']} — {livre} de {pos.get('qty')} ação(ões) vendidas "
-                    f"({motivo}) a R$ {price:.2f}; {pos.get('qtyTravada')} seguem travadas como "
-                    f"lastro. Resultado realizado: R$ {pnl:+.2f}.")
+                    f"({motivo}) a R$ {skill_ref.num_br(price)}; {pos.get('qtyTravada')} seguem travadas como "
+                    f"lastro. Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
         else:
-            _txt = (f"Proteção simulada: {pos['t']} vendido ({motivo}) a R$ {price:.2f}."
-                    f" Resultado realizado: R$ {pnl:+.2f}.")
+            _txt = (f"Proteção simulada: {pos['t']} vendido ({motivo}) a R$ {skill_ref.num_br(price)}."
+                    f" Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
         # `t`/`tag` (item 2): o marco já existia como `breach_stop`/`motivo` e
         # morria aqui — só `text` viajava até o push, que caía no genérico.
         # 261127: `preco` alimenta o CORPO curto do push (`skill_ref.push_corpo`).

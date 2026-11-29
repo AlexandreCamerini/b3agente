@@ -290,7 +290,7 @@ def test_entrada_compra_com_marcos_do_plano_e_texto_do_buy_intacto(_elegivel):
     assert (p["stop"], p["alvo"], p["stopInicial"], p["gestaoAuto"]) == (19.0, 23.5, 19.0, True)
     buy = [e for e in events if e["kind"] == "buy"][0]
     assert buy["text"].startswith("Entrada automática: PETR4 comprado (")
-    assert buy["text"].endswith("a R$ 20.10 — gatilho de entrada atingido.")
+    assert buy["text"].endswith("a R$ 20,10 — gatilho de entrada atingido.")  # NOTA 261128 (B4): texto de evento em vírgula decimal pt-BR (era ponto).
     assert any(e["kind"] == "info" and "Marcos do motor gravados em PETR4" in e["text"] for e in events)
 
 
