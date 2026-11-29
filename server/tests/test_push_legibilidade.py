@@ -158,3 +158,57 @@ def test_apns_expiration_so_no_timing(monkeypatch):
     assert antes + 1700 <= exp <= antes + 1900          # ~30 min
     for kind in ("ordem", "radar", "fechamento"):
         assert "apns-expiration" not in _enviar(monkeypatch, {"kind": kind})["headers"]
+
+
+# --- 261128: B4 (vírgula decimal nos textos de evento) + linha "Ontem" do Radar ---
+
+def _payload_radar(n_dest=3, n_total=74):
+    nomes = ["PETR4", "VALE3", "ITUB4", "BBDC4"]
+    results = [{"ticker": nomes[i], "confluencia": 90 - i * 5, "veredito": "Estudar alta"}
+               for i in range(n_dest)]
+    results += [{"ticker": f"XXXX{i}", "confluencia": 0, "veredito": ""} for i in range(n_total - n_dest)]
+    return {"results": results}
+
+
+@pytest.mark.parametrize("chave", ["corpo_ontem_alvo", "corpo_ontem_stop"])
+@pytest.mark.parametrize("n_dest", [0, 1, 2, 3])
+def test_radar_com_linha_ontem_cabe_em_110(chave, n_dest):
+    from app import radar_daily, skill_ref
+    ontem = skill_ref.PUSH_RADAR[chave].replace("{T}", "PETR4")
+    corpo = radar_daily.push_body(_payload_radar(n_dest), extra=ontem)
+    assert len(corpo) <= skill_ref.PUSH_CORPO_MAX, (len(corpo), corpo)
+    # a ressalva da prévia nunca é sacrificada pela linha "Ontem"
+    assert "ao abrir" in corpo or "Abertura pode mudar" in corpo
+    if n_dest:
+        assert ontem in corpo, "com ao menos 1 destaque a linha Ontem cabe"
+
+
+def test_radar_ontem_cede_destaques_do_fim_nao_do_inicio():
+    from app import radar_daily, skill_ref
+    ontem = skill_ref.PUSH_RADAR["corpo_ontem_stop"].replace("{T}", "PETR4")
+    corpo = radar_daily.push_body(_payload_radar(3), extra=ontem)
+    assert corpo.startswith("PETR4 ")          # o topo do ranking fica
+    assert "ITUB4" not in corpo                # o 3º cedeu espaço
+
+
+def test_radar_sem_extra_continua_igual_ao_de_antes():
+    from app import radar_daily
+    c = radar_daily.push_body(_payload_radar(3))
+    assert c.count("%") == 3 and len(c) <= 110
+
+
+def test_num_br_sinal_virgula_e_sinal():
+    from app import skill_ref
+    assert skill_ref.num_br_sinal(-250) == "-250,00"
+    assert skill_ref.num_br_sinal(1234.5) == "+1.234,50"
+    assert skill_ref.num_br_sinal("x") == "0,00"
+
+
+def test_texto_de_evento_do_agente_nao_usa_ponto_decimal_em_reais():
+    """B4: nenhum `R$ {x:.2f}` sobra nos textos de evento do agente e das
+    ordens pendentes — preço e P&L passam por num_br/num_br_sinal."""
+    import pathlib, re
+    raiz = pathlib.Path(__file__).resolve().parents[1] / "app"
+    for nome in ("agent.py", "pending_orders.py"):
+        src = (raiz / nome).read_text(encoding="utf-8")
+        assert not re.search(r"R\$ \{[^{}]+:\+?\.2f\}", src), nome

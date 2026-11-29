@@ -316,7 +316,7 @@ def _push_audience(conn) -> list:
 PUSH_TOP_N = 3          # qa/43: quantos destaques cabem no corpo do push
 
 
-def push_body(payload: dict, top: int = PUSH_TOP_N) -> str:
+def push_body(payload: dict, top: int = PUSH_TOP_N, extra: str = "") -> str:
     """qa/43: corpo do push do Radar diário.
 
     Antes dizia só "Varredura automática concluída: 74 ativo(s) analisados" —
@@ -342,10 +342,33 @@ def push_body(payload: dict, top: int = PUSH_TOP_N) -> str:
     destaques = [r for r in results[:top]
                  if (r.get("confluencia") or 0) > 0 and r.get("ticker") and r.get("veredito")]
     if not destaques:
-        return skill_ref.PUSH_RADAR["corpo_vazio"].replace("{n}", str(n))
-    itens = " · ".join(f"{r['ticker']} {int(r['confluencia'])}% {str(r['veredito']).lower()}"
-                       for r in destaques)
-    return skill_ref.PUSH_RADAR["corpo_destaques"].replace("{itens}", itens).replace("{n}", str(n))
+        base = skill_ref.PUSH_RADAR["corpo_vazio"].replace("{n}", str(n))
+        return _com_extra(base, extra)
+
+    def _monta(k: int) -> str:
+        itens = " · ".join(f"{r['ticker']} {int(r['confluencia'])}% {str(r['veredito']).lower()}"
+                           for r in destaques[:k])
+        return skill_ref.PUSH_RADAR["corpo_destaques"].replace("{itens}", itens).replace("{n}", str(n))
+
+    if not extra:
+        return _monta(len(destaques))
+    # 261128: a linha "Ontem: …" (Fase 51) entrava por concatenação e passava de
+    # 110 caracteres — o banner cortava justo o final. Com `extra`, cede espaço
+    # tirando destaques do FIM (o ranking já está ordenado) até caber; a linha
+    # "Ontem" é a parte personalizada e a ressalva "Pode mudar ao abrir" fica
+    # sempre. Se nem com 1 destaque cabe, `_com_extra` descarta a linha.
+    for k in range(len(destaques), 0, -1):
+        base = _monta(k)
+        if len(base) + 1 + len(extra) <= skill_ref.PUSH_CORPO_MAX:
+            return base + " " + extra
+    return _monta(1)
+
+
+def _com_extra(base: str, extra: str) -> str:
+    """Anexa `extra` ao corpo só se o resultado couber no limite do banner."""
+    if extra and len(base) + 1 + len(extra) <= skill_ref.PUSH_CORPO_MAX:
+        return base + " " + extra
+    return base
 
 
 async def run_daily(conn, fetch, notify_push=None, origem: str = "automática") -> dict:
@@ -392,7 +415,7 @@ async def run_daily(conn, fetch, notify_push=None, origem: str = "automática") 
                 eses = dia_na_bolsa.e_se_de_ontem(conn, uid, datetime.now(BRT).date())
                 if eses:
                     corpo_ontem = skill_ref.PUSH_RADAR[eses["chave"]].replace("{T}", eses["T"])
-                    corpo_uid = corpo + " " + corpo_ontem
+                    corpo_uid = push_body(payload, extra=corpo_ontem)
             except Exception:  # noqa: BLE001 — a linha é decoração; o push segue
                 corpo_uid = corpo
             # `try` PRÓPRIO: o registro do evento é o rastro DURÁVEL (a tela

@@ -43,7 +43,7 @@ def test_executa_a_20_grava_marcos_e_evento():
     p = _pos(conn)
     assert (p["stop"], p["alvo"], p["stopInicial"]) == (19.5, 23.5, 19.5)
     assert any("nasce com os marcos" in e["text"] or "já nasce com os marcos" in e["text"] for e in ev)
-    assert any(e["text"].startswith("Ordem pendente de compra executada: 100 PETR4 a R$ 20.00") for e in ev)
+    assert any(e["text"].startswith("Ordem pendente de compra executada: 100 PETR4 a R$ 20,00") for e in ev)  # NOTA 261128 (B4): texto de evento em vírgula decimal pt-BR (era ponto).
 
 
 def test_executa_a_22_rr_baixo_sem_marcos():
@@ -70,5 +70,5 @@ def test_ordem_sem_marcos_comportamento_atual():
     pending_orders.criar_compra(conn, None, "PETR4", 100, 20.0)
     ev = _rodar(conn, 20.0)
     assert len(ev) == 1
-    assert ev[0]["text"] == "Ordem pendente de compra executada: 100 PETR4 a R$ 20.00 (fonte: teste)."
+    assert ev[0]["text"] == "Ordem pendente de compra executada: 100 PETR4 a R$ 20,00 (fonte: teste)."  # NOTA 261128 (B4): texto de evento em vírgula decimal pt-BR (era ponto).
     assert _pos(conn)["stop"] is None

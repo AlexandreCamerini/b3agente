@@ -206,8 +206,8 @@ def test_nivel_trailing_e_puro_e_os_tres_criterios_divergem():
     assert len({pct, atr, est}) == 3, "os critérios precisam divergir na série real"
     # A descrição vai para o Diário: precisa NOMEAR o critério e o número.
     assert "5% abaixo do preço" in d_pct
-    assert "ATR(14)" in d_atr and "0.97" in d_atr
-    assert "últimas 5 velas" in d_est and "40.82" in d_est
+    assert "ATR(14)" in d_atr and "0,97" in d_atr  # NOTA 261128 (B4): texto de evento em vírgula decimal pt-BR (era ponto).
+    assert "últimas 5 velas" in d_est and "40,82" in d_est  # NOTA 261128 (B4): vírgula decimal
 
 
 def test_trailing_atr_ajusta_o_stop_pela_volatilidade():

@@ -1169,6 +1169,16 @@ def num_br(valor) -> str:
     return ("-" + out) if neg else out
 
 
+def num_br_sinal(valor) -> str:
+    """`num_br` com sinal explícito ("+250,00" / "-250,00") para P&L em texto
+    de evento. 261128 (B4): o texto dos eventos usava `:+.2f` (ponto decimal)."""
+    try:
+        v = float(valor)
+    except (TypeError, ValueError):
+        return "0,00"
+    return ("-" if v < 0 else "+") + num_br(abs(v))
+
+
 def num_br_inteiro(valor) -> str:
     """`num_br` sem a parte decimal — volume de contrato é sempre um inteiro
     (unidades negociadas), e "300,00 unidades" seria falso precisão nenhuma
