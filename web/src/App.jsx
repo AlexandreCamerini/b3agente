@@ -8749,7 +8749,7 @@ function RadarScreen({ ctx }) {
           <InfoDot onClick={ctx.A.openAbout} />
         </div>
         <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-          <button onClick={runBatch} disabled={batch.busy || st.busy || !res} style={{ minHeight: "44px", padding: "7px 12px", borderRadius: "10px", border: `1px solid ${T.accent}`, background: batch.stage === "confirm" ? T.accent : T.accentTint, color: batch.stage === "confirm" ? T.onAccent : T.accent, fontWeight: 800, fontSize: "12px", opacity: (batch.busy || st.busy || !res) ? 0.6 : 1 }}>
+          <button onClick={runBatch} disabled={batch.busy || st.busy || !res} style={{ minHeight: "44px", padding: "7px 12px", borderRadius: "10px", border: `1px solid ${T.accent}`, background: batch.stage === "confirm" ? T.accent : T.accentTint, color: batch.stage === "confirm" ? T.onAccent : T.accent, fontWeight: 800, fontSize: "12px", whiteSpace: "nowrap", opacity: (batch.busy || st.busy || !res) ? 0.6 : 1 }}>
             {batch.busy ? "…" : batch.stage === "confirm" && batch.est ? `Confirmar: ${batch.est.chamadas} chamada${batch.est.chamadas === 1 ? "" : "s"} de IA` : "IA no top-N"}
           </button>
           <IconBtn label="Varrer novamente" onClick={() => run(period, true)} busy={st.busy}>↻</IconBtn>
@@ -8791,7 +8791,7 @@ function RadarScreen({ ctx }) {
         )}
         {res && (
           <span style={{ fontSize: "12px", color: T.textFaint }}>
-            {res.scanned}/{res.universeSize} ativos varridos{res.errors && res.errors.length ? " · " + res.errors.length + " sem dados" : ""} · {res.timestamp}
+            {res.scanned}/{res.universeSize} ativos varridos{res.errors && res.errors.length ? " · " + res.errors.length + " sem dados" : ""}{/* Polish Radar: o servidor manda ISO cru (formato travado pelo guardião de fuso); a tela mostra "dd/mm hh:mm" e omite quando o chip de varredura acima já traz o mesmo carimbo. */}{res.scanAtLabel ? "" : " · " + String(res.timestamp || "").replace(/^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2}).*$/, "$2/$1 $3")}
           </span>
         )}
       </div>
