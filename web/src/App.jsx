@@ -426,6 +426,9 @@ function GlobalStyle() {
       .b3 button{ font:inherit; color:inherit; cursor:pointer; transition:filter .12s ease, transform .05s ease; user-select:none; -webkit-user-select:none; }
       .b3 button:active:not(:disabled){ transform:translateY(1px); filter:brightness(1.12); }
       .b3 button:disabled{ cursor:default; opacity:.6; }
+      /* Botão de submit do login: desabilitado já se distingue por fundo/cor
+         (T.bgCard + T.textMuted); o .6 global derrubava o contraste a ~3:1. */
+      .b3 button.b3-semdim:disabled{ opacity:1; }
       /* FASE 8B (UX): sem o flash cinza de toque do iOS; inputs com 16px para
          o Safari NÃO dar zoom automático ao focar (pulo de tela clássico). */
       .b3, .b3 *{ -webkit-tap-highlight-color: transparent; }
@@ -765,7 +768,7 @@ function AuthForm({ ctx, onDone }) {
       <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" name="email" autoComplete="username" autoCapitalize="none" autoCorrect="off" placeholder="voce@exemplo.com" style={{ ...field, marginBottom: "12px" }} />
       <label style={{ display: "block", fontSize: "12px", color: T.textMuted, marginBottom: "6px" }}>Senha</label>
       <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" name="password" autoComplete={mode === "register" ? "new-password" : "current-password"} placeholder="ao menos 8 caracteres" style={{ ...field, marginBottom: "18px" }} />
-      <button disabled={busy || !email || !password} onClick={submit} style={{ width: "100%", minHeight: "48px", padding: "13px", borderRadius: "10px", border: "none", background: (busy || !email || !password) ? T.bgCard : T.accent, color: (busy || !email || !password) ? T.textMuted : T.onAccent, fontWeight: 800, fontSize: "15px" }}>
+      <button className="b3-semdim" disabled={busy || !email || !password} onClick={submit} style={{ width: "100%", minHeight: "48px", padding: "13px", borderRadius: "10px", border: "none", background: (busy || !email || !password) ? T.bgCard : T.accent, color: (busy || !email || !password) ? T.textMuted : T.onAccent, fontWeight: 800, fontSize: "15px" }}>
         {busy ? "…" : (mode === "login" ? "Entrar" : "Criar conta")}
       </button>
       <button onClick={() => { setErr(""); setMode(mode === "login" ? "register" : "login"); }} style={{ width: "100%", marginTop: "12px", padding: "6px", background: "transparent", border: "none", color: T.accent, fontWeight: 600, fontSize: "13px" }}>
