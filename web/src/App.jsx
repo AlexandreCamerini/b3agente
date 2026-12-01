@@ -765,7 +765,7 @@ function AuthForm({ ctx, onDone }) {
       <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" name="email" autoComplete="username" autoCapitalize="none" autoCorrect="off" placeholder="voce@exemplo.com" style={{ ...field, marginBottom: "12px" }} />
       <label style={{ display: "block", fontSize: "12px", color: T.textMuted, marginBottom: "6px" }}>Senha</label>
       <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" name="password" autoComplete={mode === "register" ? "new-password" : "current-password"} placeholder="ao menos 8 caracteres" style={{ ...field, marginBottom: "18px" }} />
-      <button disabled={busy || !email || !password} onClick={submit} style={{ width: "100%", minHeight: "48px", padding: "13px", borderRadius: "10px", border: "none", background: T.accent, color: T.onAccent, fontWeight: 800, fontSize: "15px", opacity: (busy || !email || !password) ? 0.6 : 1 }}>
+      <button disabled={busy || !email || !password} onClick={submit} style={{ width: "100%", minHeight: "48px", padding: "13px", borderRadius: "10px", border: "none", background: (busy || !email || !password) ? T.bgCard : T.accent, color: (busy || !email || !password) ? T.textMuted : T.onAccent, fontWeight: 800, fontSize: "15px" }}>
         {busy ? "…" : (mode === "login" ? "Entrar" : "Criar conta")}
       </button>
       <button onClick={() => { setErr(""); setMode(mode === "login" ? "register" : "login"); }} style={{ width: "100%", marginTop: "12px", padding: "6px", background: "transparent", border: "none", color: T.accent, fontWeight: 600, fontSize: "13px" }}>
@@ -899,7 +899,7 @@ function WelcomeAuthScreen({ ctx, onAuthed }) {
               tela, comentário original acima). Secundário ao CTA "Entrar"
               abaixo: mesmo tamanho de kicker do resto do app, sem fundo sólido. */}
           <div style={{ display: "flex", justifyContent: "center", marginTop: "10px" }}>
-            <MarketStatusBadge mercado={ctx.mercado} cp={ctx.cp} />
+            <MarketStatusBadge mercado={ctx.mercado} cp={ctx.cp} quebra />
           </div>
         </div>
         {user ? (
@@ -976,7 +976,10 @@ function opcaoBloqueadaTxt(modo, abertura) {
     : execucaoForaPregaoTxt(modo, "opcao_bloqueada_sem_hora");
 }
 
-function MarketStatusBadge({ mercado, cp }) {
+// `quebra`: na tela de login há largura de sobra e o texto completo traz informação
+// útil ("só negocia em dias úteis"); lá o rótulo quebra linha em vez de truncar.
+// Topbar/home seguem truncando (guardião FIX-02, Fase 20).
+function MarketStatusBadge({ mercado, cp, quebra = false }) {
   // 1ª consulta ainda em voo: nada é afirmado (nunca "fechado" por default).
   if (!mercado) return null;
   const erro = !!mercado.erro;
@@ -993,7 +996,7 @@ function MarketStatusBadge({ mercado, cp }) {
     // maxWidth:"100%" tranca o badge ao espaço do pai e libera a truncagem.
     <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0, maxWidth: "100%" }}>
       <span aria-hidden style={{ width: "7px", height: "7px", borderRadius: "50%", background: cor, flex: "none", boxShadow: `0 0 0 3px color-mix(in srgb, ${cor} 14%, transparent)` }} />
-      <span style={{ fontSize: "11px", fontWeight: 800, letterSpacing: "0.06em", color: cor, whiteSpace: "nowrap", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
+      <span style={{ fontSize: "11px", fontWeight: 800, letterSpacing: "0.06em", color: cor, whiteSpace: quebra ? "normal" : "nowrap", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", ...(quebra ? { lineHeight: 1.4, textAlign: "left" } : null) }}>{label}</span>
     </span>
   );
 }
