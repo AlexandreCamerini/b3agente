@@ -2416,47 +2416,6 @@ function EvolucaoScreen({ ctx }) {
         )}
       </div>
 
-      {/* Onda K (2026-10-10, quick 261010-f51): atalho — mesmo componente do Portfólio; nada novo calculado. */}
-      {/* Fase 51 (P-2): card do fechamento — entre a saudação/status e o OperadorIACard, nos dois modos; some quando não há card. */}
-      <DiaNaBolsaCard
-        estado={dnb.estado} payload={dnb.payload} mode={operador ? "operador" : "estudo"} ui={uiDnb}
-        podeConvidar={isNative && !!(data.config && data.config.notif && data.config.notif.enabled)}
-        onRetry={ctx.recarregarDiaNaBolsa}
-        onConvite={async (aceite) => { await store.decidirFechamento(aceite); await ctx.recarregarDiaNaBolsa(); }}
-        onAbrirPlano={(tk) => ctx.openAvaliar(tk)}
-        onAbrirAtivo={(tk) => ctx.openAvaliar(tk)}
-        onAbrirConceito={(c) => (c.fonte === "kb" ? A.abrirVerbeteKb(c.id) : A.abrirVerbete(c.id, c.dados))}
-        onDecisao={A.registrarDecisao}
-      />
-
-      <OperadorIACard ctx={ctx} />
-
-      {/* qa/mock v2: HERO-CARROSSEL das oportunidades — os setups da watchlist
-          viram cards swipeable com anel de confluência (antes eram uma lista de
-          texto dentro do Resumo). Mesma navegação (abre a Watchlist). */}
-      {!novato && alertas.length > 0 && (
-        <div>
-          <div style={{ fontSize: "11px", fontWeight: 700, color: T.textFaint, letterSpacing: "0.05em", textTransform: "uppercase", marginBottom: "9px" }}>{cp.kickerSetups}</div>
-          <div data-sem-gesto-voltar style={carouselTrackStyle({ gap: "12px", scrollSnapType: "x mandatory", margin: `0 calc(-1 * ${GUTTER_X})`, padding: `2px ${GUTTER_X} 6px` })}>
-            {alertas.slice(0, 8).map((r) => (
-              <button key={r.ticker} onClick={() => A.go("mercado")} style={{ ...card, ...carouselItemStyle("center"), flex: "0 0 84%", maxWidth: "330px", borderLeft: `3px solid ${T.accent}`, padding: "15px 16px", textAlign: "left", cursor: "pointer" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                      <span style={{ fontFamily: MONO, fontWeight: 800, fontSize: "16px", color: T.textPrimary }}>{r.ticker}</span>
-                      <span style={{ padding: "3px 9px", borderRadius: "999px", background: T.accentTint10, color: (REC_STYLE[decisaoDoModo(r, operador)] || [T.textMuted])[0], fontSize: "11px", fontWeight: 800 }}>{decisaoDoModo(r, operador)}</span>
-                    </div>
-                    <div style={{ fontSize: "12px", color: T.textMuted, marginTop: "6px", lineHeight: 1.4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.melhorSetup || "Setup técnico"}</div>
-                  </div>
-                  {!ehNaoOperar(decisaoDoModo(r, operador)) && <ConfluenceRing conf={r.confluencia} size={52} />}
-                </div>
-                <div style={{ marginTop: "12px", fontSize: "12px", fontWeight: 700, color: T.accent }}>{cp.btnVerWatchlist} →</div>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* FASE 2 (2.2): estado vazio elegante — onboarding do funil */}
       {novato && (
         <div style={{ ...card, padding: `20px ${CARD_PAD_X}px`, textAlign: "center", border: `1px dashed ${T.borderDashed}` }}>
@@ -2469,6 +2428,23 @@ function EvolucaoScreen({ ctx }) {
           <button onClick={() => A.go("radar")} style={{ padding: "11px 20px", borderRadius: "10px", border: "none", background: T.accent, color: T.onAccent, fontWeight: 800, fontSize: "13px" }}>{cp.welcomeCta}</button>
         </div>
       )}
+
+      <CapitalCurve ctx={ctx} />
+
+      {/* Onda K (2026-10-10, quick 261010-f51): atalho — mesmo componente do Portfólio; nada novo calculado. */}
+      {/* Fase 51 (P-2): card do fechamento — após o CapitalCurve e antes do OperadorIACard, nos dois modos; some quando não há card. */}
+      <DiaNaBolsaCard
+        estado={dnb.estado} payload={dnb.payload} mode={operador ? "operador" : "estudo"} ui={uiDnb}
+        podeConvidar={isNative && !!(data.config && data.config.notif && data.config.notif.enabled)}
+        onRetry={ctx.recarregarDiaNaBolsa}
+        onConvite={async (aceite) => { await store.decidirFechamento(aceite); await ctx.recarregarDiaNaBolsa(); }}
+        onAbrirPlano={(tk) => ctx.openAvaliar(tk)}
+        onAbrirAtivo={(tk) => ctx.openAvaliar(tk)}
+        onAbrirConceito={(c) => (c.fonte === "kb" ? A.abrirVerbeteKb(c.id) : A.abrirVerbete(c.id, c.dados))}
+        onDecisao={A.registrarDecisao}
+      />
+
+      <OperadorIACard ctx={ctx} />
 
       {/* FASE 2 (2.2): resumo do dia — determinístico (finance.js é a fonte única) */}
       {!novato && (
@@ -2494,6 +2470,32 @@ function EvolucaoScreen({ ctx }) {
           {/* qa/mock v2: os setups da watchlist saíram desta lista de texto e
               agora são o hero-carrossel acima (mesma navegação p/ a Watchlist). */}
           <div style={{ fontSize: "10px", color: T.textFaint, marginTop: "10px" }}>{cp.rodape}</div>
+        </div>
+      )}
+
+      {/* qa/mock v2: HERO-CARROSSEL das oportunidades — os setups da watchlist
+          viram cards swipeable com anel de confluência (antes eram uma lista de
+          texto dentro do Resumo). Mesma navegação (abre a Watchlist). */}
+      {!novato && alertas.length > 0 && (
+        <div>
+          <div style={{ fontSize: "11px", fontWeight: 700, color: T.textFaint, letterSpacing: "0.05em", textTransform: "uppercase", marginBottom: "9px" }}>{cp.kickerSetups}</div>
+          <div data-sem-gesto-voltar style={carouselTrackStyle({ gap: "12px", scrollSnapType: "x mandatory", margin: `0 calc(-1 * ${GUTTER_X})`, padding: `2px ${GUTTER_X} 6px` })}>
+            {alertas.slice(0, 8).map((r) => (
+              <button key={r.ticker} onClick={() => A.go("mercado")} style={{ ...card, ...carouselItemStyle("center"), flex: "0 0 84%", maxWidth: "330px", borderLeft: `3px solid ${T.accent}`, padding: "15px 16px", textAlign: "left", cursor: "pointer" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <span style={{ fontFamily: MONO, fontWeight: 800, fontSize: "16px", color: T.textPrimary }}>{r.ticker}</span>
+                      <span style={{ padding: "3px 9px", borderRadius: "999px", background: T.accentTint10, color: (REC_STYLE[decisaoDoModo(r, operador)] || [T.textMuted])[0], fontSize: "11px", fontWeight: 800 }}>{decisaoDoModo(r, operador)}</span>
+                    </div>
+                    <div style={{ fontSize: "12px", color: T.textMuted, marginTop: "6px", lineHeight: 1.4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.melhorSetup || "Setup técnico"}</div>
+                  </div>
+                  {!ehNaoOperar(decisaoDoModo(r, operador)) && <ConfluenceRing conf={r.confluencia} size={52} />}
+                </div>
+                <div style={{ marginTop: "12px", fontSize: "12px", fontWeight: 700, color: T.accent }}>{cp.btnVerWatchlist} →</div>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -2526,8 +2528,6 @@ function EvolucaoScreen({ ctx }) {
         </div>
       )}
       {deepOpen && destaque.deep && <DeepModal t={destaque.deep.ticker} d={{ res: destaque.deep.deep, cache: destaque.deep.cache }} cp={cp} onClose={() => setDeepOpen(false)} onAvaliar={(tk) => { setDeepOpen(false); ctx.openAvaliar(tk); }} />}
-
-      <CapitalCurve ctx={ctx} />
 
       {/* Fase 51 (D-16/D-17): dias de decisão, sem zerar — o dia entra por decisão, não por abertura. */}
       <div style={{ ...card, padding: `16px ${CARD_PAD_X}px` }}>
@@ -9092,6 +9092,7 @@ function DeepModal({ t, d, onClose, onAvaliar, cp }) {
         <div style={{ padding: "15px 18px", overflowY: "auto", flex: 1, minHeight: 0, WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }}>
           {d.loading && <SweepGauge label={t + " · leitura profunda"} steps={["consultando o histórico", "montando o pacote técnico", "IA lendo os setups detectados"]} />}
           {d.error && <div style={{ fontSize: "13px", color: T.negative, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>{d.error}</div>}
+          {!d.loading && !d.error && !r.resumo && !(r.leituraSetups || []).length && <div style={{ fontSize: "13px", color: T.textSecondary, lineHeight: 1.5 }}>Não há dados suficientes para concluir.</div>}
           {/* FASE 6 (fix 2): resumo renderizado em BLOCO (parágrafos, títulos e
               listas) — o MdInline colapsava quebras de linha e a leitura chegava
               "amassada". Se o servidor sinalizou parse parcial, avisa e oferece
@@ -9152,7 +9153,8 @@ function DeepModal({ t, d, onClose, onAvaliar, cp }) {
         </div>
         <div style={{ padding: "13px 18px", paddingBottom: "calc(13px + env(safe-area-inset-bottom, 0px))", borderTop: `1px solid ${T.borderSubtle}`, display: "flex", gap: "9px", justifyContent: "flex-end", flexShrink: 0 }}>
           <button onClick={onClose} style={{ padding: "10px 16px", borderRadius: "8px", border: `1px solid ${T.borderSubtle}`, background: T.bgPanel, color: T.textSecondary, fontWeight: 600, fontSize: "13px" }}>Fechar</button>
-          <button onClick={onAvaliar} style={{ padding: "10px 18px", borderRadius: "8px", border: `1px solid ${T.accent}`, background: T.accent, color: T.onAccent, fontWeight: 800, fontSize: "13px" }}>Análise completa →</button>
+          {/* Navegação só por clique explícito: o modal já é o resultado da análise profunda. */}
+          <button onClick={onAvaliar} style={{ padding: "10px 16px", borderRadius: "8px", border: `1px solid ${T.borderSubtle}`, background: "transparent", color: T.accent, fontWeight: 600, fontSize: "13px" }}>Abrir na aba Mercado →</button>
         </div>
       </div>
     </div>
