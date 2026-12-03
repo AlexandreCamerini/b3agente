@@ -9092,6 +9092,7 @@ function DeepModal({ t, d, onClose, onAvaliar, cp }) {
         <div style={{ padding: "15px 18px", overflowY: "auto", flex: 1, minHeight: 0, WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }}>
           {d.loading && <SweepGauge label={t + " · leitura profunda"} steps={["consultando o histórico", "montando o pacote técnico", "IA lendo os setups detectados"]} />}
           {d.error && <div style={{ fontSize: "13px", color: T.negative, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>{d.error}</div>}
+          {!d.loading && !d.error && !r.resumo && !(r.leituraSetups || []).length && <div style={{ fontSize: "13px", color: T.textSecondary, lineHeight: 1.5 }}>Não há dados suficientes para concluir.</div>}
           {/* FASE 6 (fix 2): resumo renderizado em BLOCO (parágrafos, títulos e
               listas) — o MdInline colapsava quebras de linha e a leitura chegava
               "amassada". Se o servidor sinalizou parse parcial, avisa e oferece
@@ -9152,7 +9153,8 @@ function DeepModal({ t, d, onClose, onAvaliar, cp }) {
         </div>
         <div style={{ padding: "13px 18px", paddingBottom: "calc(13px + env(safe-area-inset-bottom, 0px))", borderTop: `1px solid ${T.borderSubtle}`, display: "flex", gap: "9px", justifyContent: "flex-end", flexShrink: 0 }}>
           <button onClick={onClose} style={{ padding: "10px 16px", borderRadius: "8px", border: `1px solid ${T.borderSubtle}`, background: T.bgPanel, color: T.textSecondary, fontWeight: 600, fontSize: "13px" }}>Fechar</button>
-          <button onClick={onAvaliar} style={{ padding: "10px 18px", borderRadius: "8px", border: `1px solid ${T.accent}`, background: T.accent, color: T.onAccent, fontWeight: 800, fontSize: "13px" }}>Análise completa →</button>
+          {/* Navegação só por clique explícito: o modal já é o resultado da análise profunda. */}
+          <button onClick={onAvaliar} style={{ padding: "10px 16px", borderRadius: "8px", border: `1px solid ${T.borderSubtle}`, background: "transparent", color: T.accent, fontWeight: 600, fontSize: "13px" }}>Abrir na aba Mercado →</button>
         </div>
       </div>
     </div>
