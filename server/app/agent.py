@@ -1461,9 +1461,26 @@ def list_protecao_sem_operador(conn) -> list:
                     out.append(uid)
                     break
         except Exception as e:  # noqa: BLE001 — um usuário ruim não trava os demais
-            print(f"[agent] varredura de proteção sem operador falhou para "
-                  f"{str(uid)[:8]}… (ação: ignorado nesta varredura): {e}")
+            _log_falha_uma_vez_por_dia(
+                uid, "varredura de proteção sem operador", "ignorado nesta varredura", e)
     return out
+
+
+_FALHAS_LOGADAS: set = set()
+
+
+def _log_falha_uma_vez_por_dia(uid, contexto: str, acao: str, exc: Exception) -> None:
+    """Loga a falha por usuário no máximo 1x/dia/processo (a varredura roda a
+    cada tick e em /api/status). Só o TIPO da exceção: a mensagem carrega o
+    valor corrompido, que é conteúdo do usuário."""
+    chave = (str(uid), contexto, _today())
+    if chave in _FALHAS_LOGADAS:
+        return
+    if len(_FALHAS_LOGADAS) > 5000:      # teto: nunca cresce sem limite
+        _FALHAS_LOGADAS.clear()
+    _FALHAS_LOGADAS.add(chave)
+    print(f"[agent] {contexto} falhou para {str(uid)[:8]}… "
+          f"(ação: {acao}): {type(exc).__name__}")
 
 
 def _avisar_protecao_sem_operador(conn) -> int:
@@ -1485,7 +1502,7 @@ def _avisar_protecao_sem_operador(conn) -> int:
             db.kv_set(conn, "avisoProtecaoSemOperador", hoje, user_id=uid)
             n += 1
         except Exception as e:  # noqa: BLE001 — aviso nunca derruba o laço
-            print(f"[agent] aviso de proteção sem operador falhou para {uid[:8]}…: {e}")
+            _log_falha_uma_vez_por_dia(uid, "aviso de proteção sem operador", "aviso não gravado", e)
     return n
 
 
@@ -1845,8 +1862,18 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                     # Modo Operador) mora dentro de `run_cycle_for`/
                     # `_run_cycle_inner`, chamado logo abaixo — é lá que a
                     # execução de fato acontece.
-                    _ag = store.get(conn, "agent", user_id=uid) or {}
-                    _int_s = agent_params(_ag)["intervalMin"] * 60
+                    # Isolamento POR USUÁRIO: `agent_params` levanta ValueError
+                    # com campo corrompido (maxOpsDia/intervalMin/trailingPct).
+                    # Fora de try, um usuário ruim derrubaria o laço e o ciclo
+                    # (stop/alvo/trailing) de TODOS os demais. Config corrompida
+                    # é inexecutável de qualquer forma: pula só este usuário.
+                    try:
+                        _ag = store.get(conn, "agent", user_id=uid) or {}
+                        _int_s = agent_params(_ag)["intervalMin"] * 60
+                    except Exception as e:  # noqa: BLE001 — 1 usuário não derruba o laço
+                        _log_falha_uma_vez_por_dia(uid, "gate de intervalo do ciclo",
+                                                   "usuário pulado neste tick", e)
+                        continue
                     _ult = LAST_USER_RUN.get(uid, 0)
                     if _agora - _ult < _int_s - 1:
                         continue  # ainda não deu o intervalo deste usuário
