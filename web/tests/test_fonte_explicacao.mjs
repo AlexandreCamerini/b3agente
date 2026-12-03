@@ -85,8 +85,12 @@ ok("a frase de evidência insuficiente foi encontrada no CLAUDE.md", !!mNorma);
 const FRASE_SEM_DADOS = mNorma ? mNorma[1].replace(/\s+/g, " ").trim() : "(não encontrada)";
 ok(`frase da norma ("${FRASE_SEM_DADOS}") presente verbatim na AnalysisView`,
    analysisView.includes(FRASE_SEM_DADOS));
-ok("a frase da norma aparece 1x no arquivo inteiro",
-   (app.split(FRASE_SEM_DADOS).length - 1) === 1);
+// Atualizado em 2026-12-03 (frente B, "análise profunda não navega"): o estado
+// vazio do DeepModal passou a usar a MESMA frase canônica, então são 2 usos —
+// AnalysisView e DeepModal. O que o guardião protege (nenhuma variante
+// divergente da norma) segue travado pela checagem da variante antiga abaixo.
+ok("a frase da norma aparece 2x no arquivo inteiro (AnalysisView + DeepModal)",
+   (app.split(FRASE_SEM_DADOS).length - 1) === 2);
 // A variante antiga não pode voltar a coexistir com a canônica: duas frases
 // para a mesma coisa é o defeito, não o texto de nenhuma delas.
 ok("a variante antiga (\"…para uma explicação agora.\") não existe mais no app",
