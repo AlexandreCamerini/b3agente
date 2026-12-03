@@ -1447,14 +1447,22 @@ def list_protecao_sem_operador(conn) -> list:
         # ponto de execução (só conta quem tem stop/alvo ARMADO), então a
         # trava da Fase A não se aplica aqui: `rules.stop`/`rules.alvo` não
         # mudam com o appMode.
-        par = agent_params(ag)
-        if not (par["rules"]["stop"] or par["rules"]["alvo"]):
-            continue                                   # nem stop nem alvo valem para ele
-        for p in (store.get(conn, "positions", user_id=uid) or []):
-            if ((par["rules"]["stop"] and p.get("stop") is not None) or
-                    (par["rules"]["alvo"] and p.get("alvo") is not None)):
-                out.append(uid)
-                break
+        # Isolamento POR USUÁRIO: `agent_params` faz int()/float() diretos, e um
+        # valor corrompido na seção `agent` de UM usuário não pode derrubar a
+        # varredura (e, via `scheduler_loop`, pendentes + stop/alvo de todos).
+        # Só esta varredura de AVISO é tolerante; execução não passa por aqui.
+        try:
+            par = agent_params(ag)
+            if not (par["rules"]["stop"] or par["rules"]["alvo"]):
+                continue                               # nem stop nem alvo valem para ele
+            for p in (store.get(conn, "positions", user_id=uid) or []):
+                if ((par["rules"]["stop"] and p.get("stop") is not None) or
+                        (par["rules"]["alvo"] and p.get("alvo") is not None)):
+                    out.append(uid)
+                    break
+        except Exception as e:  # noqa: BLE001 — um usuário ruim não trava os demais
+            print(f"[agent] varredura de proteção sem operador falhou para "
+                  f"{str(uid)[:8]}… (ação: ignorado nesta varredura): {e}")
     return out
 
 
@@ -1711,7 +1719,12 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                 # Operador desligado é avisado no Diário (1x/dia). O laço passa
                 # por cima dessa gente por contrato — mas em silêncio ela achava
                 # que estava protegida.
-                _avisar_protecao_sem_operador(conn)
+                # `try` PRÓPRIO: é só aviso; falha aqui não pode abortar pendentes
+                # nem stop/alvo (execução) de ninguém.
+                try:
+                    _avisar_protecao_sem_operador(conn)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[agent] aviso de proteção sem operador falhou: {e}")
                 # Fase 2 (MERC-02, plano 02-03): execução de ordens pendentes —
                 # MESMO gate do resto do bloco (kill-switch + pregão aberto).
                 # Roda ANTES do ciclo por usuário, logo abaixo, de propósito:
