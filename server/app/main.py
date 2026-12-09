@@ -5601,6 +5601,9 @@ async def post_assistente(body: dict = Body(default={}), scope: Optional[str] = 
     return r
 
 
+_KINDS_DIARIO_PUSH = ("operador", "ordem")
+
+
 async def _notify_push(uid, title, body, extra=None) -> dict:
     """Funil de envio de TODO push automático (laço, ciclos fora do laço,
     Radar, ordens pendentes). Quick 261209-psh (A5): era uma closure do
@@ -5626,6 +5629,12 @@ async def _notify_push(uid, title, body, extra=None) -> dict:
     if isinstance(r, dict) and not r.get("sent"):
         motivo = "; ".join(r.get("detalhes") or []) or "nenhum aparelho registrado"
         print(f"[push] NÃO entregue a {str(uid)[:8]}… ({title}): {motivo[:200]}")
+        # O warn no DIÁRIO é só para execução do Operador e ordem pendente: a
+        # prévia do Radar vai para quase todo mundo (prefs.radar default True),
+        # e conta só-web/sem aparelho ganharia um warn por dia de ruído. O
+        # `pushHistorico` (send_to_user) e o log acima seguem para todos.
+        if (extra or {}).get("kind") not in _KINDS_DIARIO_PUSH:
+            return r
         try:
             store.push_agent_log(_conn, [{"time": now_str(), "kind": "warn",
                                           "text": f"Push NÃO entregue — {title}: {motivo[:240]}. "
@@ -5636,7 +5645,7 @@ async def _notify_push(uid, title, body, extra=None) -> dict:
     return r
 
 
-async def _ciclo_com_push(scope: Optional[str], origem: str) -> dict:
+async def _ciclo_com_push(scope: Optional[str], origem: str, push_em_background: bool = False) -> dict:
     """Quick 261209-psh (A6): UM caminho para `/api/cycle`, o ciclo imediato e
     o run-now — o mesmo funil de push do `scheduler_loop`. Antes os três
     chamavam `run_cycle_for` sem push: o stop executado com o app aberto no
@@ -5646,10 +5655,18 @@ async def _ciclo_com_push(scope: Optional[str], origem: str) -> dict:
                                         snapshot_getter=_snapshot_para_trailing,  # F2
                                         option_quotes_getter=options_provider.get_options) or {}  # v2
     if scope and res.get("executed"):
-        try:
-            await agent_mod.push_eventos_executados(_conn, scope, res, _notify_push)
-        except Exception as e:  # noqa: BLE001 — push é best-effort; a execução já ocorreu
-            print(f"[push] funil do ciclo ({origem}) de {scope[:8]}… falhou: {e}")
+        async def _funil():
+            try:
+                await agent_mod.push_eventos_executados(_conn, scope, res, _notify_push)
+            except Exception as e:  # noqa: BLE001 — push é best-effort; a execução já ocorreu
+                print(f"[push] funil do ciclo ({origem}) de {scope[:8]}… falhou: {e}")
+        if push_em_background:
+            # `/api/cycle` (foreground): o APNs pode levar até ~10 s por POST (2 com o
+            # fallback de ambiente) e estouraria o TIMEOUT_MS=15000 do cliente — a UI
+            # diria "erro no ciclo" com a venda já feita (princípio 9). Responde já.
+            asyncio.get_event_loop().create_task(_funil())
+        else:
+            await _funil()
     return res
 
 
@@ -5702,7 +5719,7 @@ async def cycle(scope: Optional[str] = Depends(current_scope)):
     # FASE 3.1: o motor de regras foi PORTADO para agent.py (roda também no
     # scheduler do servidor) — este endpoint (ciclo foreground) o reusa.
     positions = store.get(_conn, "positions", user_id=scope)
-    res = await _ciclo_com_push(scope, "agendado")  # 261209-psh: origem de sempre do foreground
+    res = await _ciclo_com_push(scope, "agendado", push_em_background=True)  # 261209-psh: origem de sempre do foreground
     out = store.public_state(_conn, user_id=scope)
     out["quotes"] = await candle_provider.get_quotes_exclusive([p["t"] for p in positions]) if positions else {}
     if res.get("mercadoFechado"):  # quick 261013-vai (D2): o portão do motor já avisou no Diário

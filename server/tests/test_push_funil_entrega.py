@@ -184,16 +184,26 @@ def _espiao_send(m, monkeypatch):
 
 
 def test_api_cycle_notifica_stop_executado(monkeypatch):
+    """Foreground: o funil roda em task solta (não segura a resposta); aqui o
+    helper é aguardado num loop próprio até a task terminar."""
     abrir_pregao(monkeypatch)
     client, m = _cliente(monkeypatch)
-    h, uid = _registrar(client, "a6@push-funil.dev", m=m)
+    _h, uid = _registrar(client, "a6@push-funil.dev", m=m)
     _fake_ciclo_vendeu(m, monkeypatch)
     enviados = _espiao_send(m, monkeypatch)
-    r = client.post("/api/cycle", headers=h)
-    assert r.status_code == 200, r.text
+
+    async def _rodar():
+        await m._ciclo_com_push(uid, "agendado", push_em_background=True)
+        for _ in range(20):
+            if enviados:
+                break
+            await asyncio.sleep(0)
+    asyncio.run(_rodar())
     assert len(enviados) == 1
     assert enviados[0]["uid"] == uid and "PETR4" in enviados[0]["title"]
     assert enviados[0]["extra"] == {"kind": "operador", "t": "PETR4"}
+    corpo = _SRC_MAIN.split("async def cycle(")[1].split("\n@app.")[0]
+    assert '_ciclo_com_push(scope, "agendado", push_em_background=True)' in corpo
 
 
 def test_ciclo_com_push_imediato_e_manual_notificam(monkeypatch):
@@ -255,3 +265,32 @@ def test_status_expoe_protecao_sem_operador(monkeypatch):
     assert client.get("/api/agent/status", headers=h).json()["minhaProtecaoSemOperador"] is True
     db.kv_set(m._conn, "agent", {"serverEnabled": True}, user_id=uid)
     assert client.get("/api/agent/status", headers=h).json()["minhaProtecaoSemOperador"] is False
+
+
+def test_notify_push_radar_sem_aparelho_nao_gera_warn_no_diario(monkeypatch):
+    """A prévia do Radar vai para quase todos — sem aparelho, só histórico e log,
+    nunca warn diário no Diário (ruído)."""
+    client, m = _cliente(monkeypatch)
+    _h, uid = _registrar(client, "radar-sem@push-funil.dev", m=m)
+    monkeypatch.setattr(m.push, "is_configured", lambda: True)
+    r = asyncio.run(m._notify_push(uid, m.skill_ref.PUSH_RADAR["titulo"], "corpo"))
+    assert r["sent"] == 0
+    log = db.kv_get(m._conn, "agentLog", [], user_id=uid) or []
+    assert not [e for e in log if "NÃO entregue" in e.get("text", "")]
+    assert push.info_for(m._conn, uid)["ultimos"][0]["enviados"] == 0
+
+
+def test_api_cycle_responde_sem_esperar_o_apns(monkeypatch):
+    """Foreground: APNs travado não segura a resposta do ciclo (princípio 9)."""
+    abrir_pregao(monkeypatch)
+    client, m = _cliente(monkeypatch)
+    h, _uid = _registrar(client, "a6lento@push-funil.dev", m=m)
+    _fake_ciclo_vendeu(m, monkeypatch)
+    chamado = []
+
+    async def apns_travado(conn, u, title, body, **kw):
+        chamado.append(title)
+        await asyncio.Event().wait()   # nunca volta
+    monkeypatch.setattr(m.push, "send_to_user", apns_travado)
+    r = client.post("/api/cycle", headers=h)
+    assert r.status_code == 200, r.text
