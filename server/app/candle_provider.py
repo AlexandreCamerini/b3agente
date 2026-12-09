@@ -579,29 +579,51 @@ async def get_quotes(tickers: list) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Fonte EXCLUSIVA do ciclo do agente (decisão do Alex, 11/08)
+# Fonte do ciclo do agente — brapi com backup Yahoo ROTULADO por ticker
 # ---------------------------------------------------------------------------
-# O motor de execução (agent.py: run_cycle_for/scheduler_loop) decide
-# compra/venda/stop/alvo a partir da cotação — é o consumidor mais crítico do
-# app. `get_quote`/`get_quotes` acima fazem primário+backup (bom para
-# tela/watchlist: sempre mostra ALGUM preço). Para o ciclo isso é ERRADO: se a
-# base de preço trocar de fonte NO MEIO da avaliação das posições, o mesmo
-# ciclo mistura preços de duas origens diferentes — inconsistência que o
-# CLAUDE.md proíbe ("cálculos determinísticos", "não invente valores").
+# HISTÓRICO. Em 11/08 o Alex decidiu fonte EXCLUSIVA para o ciclo (brapi xor
+# Yahoo, nunca os dois), para que a base de preço não trocasse de fonte no
+# meio da avaliação. A auditoria de 2026-12-09 (A1, provada no DNS do Railway)
+# mostrou o custo: a cota da brapi esgotava às 15:15 BRT e, dali ao
+# fechamento, nenhuma posição de nenhum usuário tinha stop/alvo/pendente
+# avaliado — "sem dado" no consumidor mais crítico do app.
 #
-# Por isso o agente usa uma fonte ÚNICA e EXCLUSIVA (`B3_AGENT_QUOTE_SOURCE`,
-# "brapi" xor "yahoo" — nunca os dois). Falha na fonte escolhida NÃO cai para
-# a outra: vira marcador de erro por ticker, no mesmo formato que
-# `yahoo.get_quotes` já usa para falha parcial — o agente já sabe pular
-# posição sem preço (agent.py: `if price is None: continue`), então essa
-# resiliência é reaproveitada, só sem cruzar fonte.
+# DECISÃO NOVA (261209-cot): brapi primeiro, na fatia PRÓPRIA do agente
+# (`brapi_budget` "agente", que as telas não consomem); o que ela não servir
+# desce num ÚNICO lote ao Yahoo (backup oficial do ADR-008). Coerência
+# preservada onde importa: cada TICKER tem exatamente uma fonte no lote e o
+# ciclo chama o getter uma vez — a decisão de stop/alvo de uma posição nunca
+# mistura preços. O quote servido pelo backup leva `source: "yahoo"`,
+# `fallback: True` e `motivoBrapi` (por que a brapi não serviu) — dado real e
+# rotulado, nunca inventado (princípio 4). Sem cotação nas duas fontes, o
+# marcador carrega `motivo`/`motivoBrapi` estruturados para o ciclo dizer o
+# motivo REAL (A2), em vez de "provável rate-limit".
+#
+# Válvula operacional: `B3_AGENT_FALLBACK_YAHOO=0` volta ao exclusivo puro.
 AGENT_QUOTE_SOURCES = ("brapi", "yahoo")
+AGENT_FATIA_BRAPI = "agente"
+
+# Motivo estruturado de a brapi não ter servido o ticker → frase PT-BR. O
+# código vai no quote; a frase vai no Diário/log.
+MOTIVOS_SEM_COTACAO = {
+    "sem_token": "brapi sem token configurado",
+    "orcamento": "orçamento diário da brapi esgotado",
+    "http": "brapi indisponível (erro HTTP/rede)",
+    "yahoo_falhou": "backup Yahoo também sem cotação",
+}
+
+
+class _BrapiNaoServiu(QuoteUnavailable):
+    """Falha da brapi no ciclo do agente com o motivo ESTRUTURADO."""
+
+    def __init__(self, motivo: str, msg: str):
+        super().__init__(msg)
+        self.motivo = motivo
 
 
 def agent_quote_source() -> str:
-    """Fonte configurada para o ciclo do agente. Default `brapi` — decisão do
-    Alex de 11/08: 'daqui pra frente usaremos brapi [nesse ponto] se os testes
-    derem certo'. `B3_AGENT_QUOTE_SOURCE=yahoo` volta para a fonte antiga."""
+    """Fonte PRIMÁRIA do ciclo do agente. Default `brapi` (decisão do Alex de
+    11/08). `B3_AGENT_QUOTE_SOURCE=yahoo` usa só o Yahoo."""
     s = (os.environ.get("B3_AGENT_QUOTE_SOURCE") or "brapi").strip().lower()
     if s not in AGENT_QUOTE_SOURCES:
         raise ValueError(
@@ -609,45 +631,79 @@ def agent_quote_source() -> str:
     return s
 
 
+def agent_fallback_ligado() -> bool:
+    return (os.environ.get("B3_AGENT_FALLBACK_YAHOO") or "1").strip().lower() not in ("0", "false", "nao", "não", "off")
+
+
 async def _quote_brapi_or_raise(ticker: str) -> dict:
-    """Como `_quote_brapi`, mas NUNCA engole a falha — o chamador (modo
-    exclusivo) decide se ela vira marcador de erro por ticker. Reusa cache
-    compartilhado, orçamento (fatia `spot`) e o acervo (`atualiza_vela_do_dia`)
-    — mesma infraestrutura da fronteira com backup, sem duplicar."""
+    """Como `_quote_brapi`, mas NUNCA engole a falha — levanta
+    `_BrapiNaoServiu` com o motivo estruturado. Reusa cache compartilhado
+    (gratuito), orçamento (fatia `agente`, 261209-cot) e o acervo."""
     if not brapi.tem_token():
-        raise QuoteUnavailable(f"brapi sem BRAPI_TOKEN — fonte exclusiva do agente para {ticker}.")
+        raise _BrapiNaoServiu("sem_token", f"brapi sem BRAPI_TOKEN — sem cotação de {ticker}.")
     q = brapi.quote_cached(ticker, _spot_ttl())
     if q is not None:
         return {**q, "source": "brapi"}
-    if not brapi_budget.reservar("spot"):   # A-11: check+debit atômico
-        raise QuoteUnavailable(f"orçamento da brapi esgotado — sem cota p/ {ticker} agora.")
-    q = await brapi.fetch_quote(ticker)   # propaga BrapiIndisponivel se falhar
+    if not brapi_budget.reservar(AGENT_FATIA_BRAPI):   # A-11: check+debit atômico
+        raise _BrapiNaoServiu("orcamento", f"orçamento da brapi esgotado — sem cota p/ {ticker} agora.")
+    try:
+        q = await brapi.fetch_quote(ticker)
+    except Exception as e:  # noqa: BLE001 — HTTP/rede/payload: motivo "http"
+        raise _BrapiNaoServiu("http", str(e)[:160]) from e
     from . import candle_cache
     candle_cache.atualiza_vela_do_dia(ticker, q.get("price"), src="brapi",
                                       currency=q.get("currency"))
     return {**q, "source": "brapi"}
 
 
-async def get_quotes_exclusive(tickers: list, source: Optional[str] = None) -> dict:
-    """Cotações do CICLO DO AGENTE. Uma fonte só, do início ao fim do lote —
-    nunca cai para a outra em caso de falha. `source` explícito é só para
-    teste; em produção sempre vem de `agent_quote_source()`.
+def _motivo_de(e: Exception) -> str:
+    return getattr(e, "motivo", None) or "http"
 
-    Payload no mesmo contrato de `yahoo.get_quotes`
-    ({t: {price, change, previousClose, currency, source, ...}}); ticker cuja
-    fonte falhou vem com `price: None` e `error` — o agente já pula posição
-    sem preço, então nada muda no motor de regras além de QUEM serviu o dado.
+
+async def get_quotes_exclusive(tickers: list, source: Optional[str] = None) -> dict:
+    """Cotações do CICLO DO AGENTE (nome mantido: chamado por `main.py` e pelo
+    laço). `source` explícito é só para teste; em produção vem de
+    `agent_quote_source()`.
+
+    Contrato de `yahoo.get_quotes` ({t: {price, change, previousClose,
+    currency, source, ...}}), mais, quando aplicável:
+      • `fallback: True` + `motivoBrapi` — servido pelo Yahoo porque a brapi
+        não serviu;
+      • `price: None` + `error` + `motivo` (+ `motivoBrapi`) — nenhuma fonte
+        serviu; o ciclo registra o motivo real (A2).
     """
     src = source or agent_quote_source()
     if src == "yahoo":
         got = await yahoo.get_quotes(tickers)
         return {t: ({**q, "source": "yahoo"} if isinstance(q, dict) else q)
                 for t, q in got.items()}
-    out = {}
+    out, faltam = {}, {}
     for t in tickers:
         try:
             out[t] = await _quote_brapi_or_raise(t)
-        except Exception as e:  # noqa: BLE001 — vira marcador; NUNCA tenta o yahoo
+        except Exception as e:  # noqa: BLE001 — vira backup ou marcador, nunca derruba o lote
+            faltam[t] = (_motivo_de(e), str(e)[:160])
+    if not faltam:
+        return out
+    if not agent_fallback_ligado():
+        for t, (mot, msg) in faltam.items():
             out[t] = {"t": t, "price": None, "change": None, "source": "brapi",
-                      "error": f"fonte exclusiva (brapi) sem cotação: {e}"}
-    return out
+                      "motivo": mot, "motivoBrapi": mot,
+                      "error": f"brapi sem cotação ({MOTIVOS_SEM_COTACAO.get(mot, mot)}): {msg}"}
+        return {t: out[t] for t in tickers if t in out}
+    erro_lote = None
+    try:
+        got = await yahoo.get_quotes(list(faltam)) or {}
+    except Exception as e:  # noqa: BLE001 — backup fora vira marcador por ticker
+        got, erro_lote = {}, str(e)[:120]
+    for t, (mot, msg) in faltam.items():
+        q = got.get(t)
+        if isinstance(q, dict) and q.get("price") is not None:
+            out[t] = {**q, "source": "yahoo", "fallback": True, "motivoBrapi": mot}
+            continue
+        erro_y = (q.get("error") if isinstance(q, dict) else None) or erro_lote or "sem cotação"
+        out[t] = {"t": t, "price": None, "change": None, "source": "brapi",
+                  "motivo": "yahoo_falhou", "motivoBrapi": mot,
+                  "error": (f"brapi: {MOTIVOS_SEM_COTACAO.get(mot, mot)}; "
+                            f"Yahoo (backup): {str(erro_y)[:120]}")}
+    return {t: out[t] for t in tickers if t in out}

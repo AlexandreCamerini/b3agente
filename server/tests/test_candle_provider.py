@@ -484,41 +484,141 @@ def test_exclusive_brapi_sucesso_debita_e_marca_source(monkeypatch):
     try:
         out = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))
         assert out["PETR4"]["source"] == "brapi" and out["PETR4"]["price"] == 42.0
-        assert debitos == ["spot"]
+        # 261209-cot (auditoria A1): o agente debita a fatia PRÓPRIA, não a
+        # `spot` das telas (era `["spot"]` até 2026-12-09).
+        assert debitos == ["agente"]
+        assert not out["PETR4"].get("fallback")
     finally:
         brapi.reset_quote_cache()
 
 
-def test_exclusive_brapi_sem_orcamento_NAO_cai_pro_yahoo(monkeypatch):
-    """O ponto central da decisão: orçamento esgotado vira marcador de erro
-    NO PRÓPRIO ticker — nunca busca no Yahoo por trás."""
+def test_exclusive_brapi_sem_orcamento_cai_pro_yahoo_rotulado(monkeypatch):
+    """REVERSÃO DELIBERADA (261209-cot, auditoria A1/M6, 2026-12-09).
+
+    Este guardião se chamava `..._NAO_cai_pro_yahoo` e travava a decisão de
+    11/08: brapi exclusiva, sem backup. Produção provou o custo: a cota
+    esgotava às 15:15 BRT e stop/alvo ficavam sem avaliação até o
+    fechamento. Decisão nova: o agente cai para o Yahoo (backup oficial do
+    ADR-008), com a fonte ROTULADA no quote — dado real, não inventado
+    (princípio 4). O motivo da brapi vai estruturado em `motivoBrapi`."""
+    from app import brapi, brapi_budget as bb
+    monkeypatch.setenv("BRAPI_TOKEN", "tok-teste")
+    brapi.reset_quote_cache()
+    monkeypatch.setattr(bb, "pode_gastar", lambda fatia, now=None: False)
+    chamadas = []
+
+    async def fake_yahoo(ts):
+        chamadas.append(list(ts))
+        return {t: {"t": t, "price": 30.5, "change": 0.1,
+                    "previousClose": 30.4, "currency": "BRL"} for t in ts}
+    monkeypatch.setattr(yahoo, "get_quotes", fake_yahoo)
+    try:
+        out = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))
+        assert out["PETR4"]["price"] == 30.5
+        assert out["PETR4"]["source"] == "yahoo"
+        assert out["PETR4"]["fallback"] is True
+        assert out["PETR4"]["motivoBrapi"] == "orcamento"
+        assert chamadas == [["PETR4"]]
+    finally:
+        brapi.reset_quote_cache()
+
+
+def test_exclusive_brapi_sem_token_cai_pro_yahoo_rotulado(monkeypatch):
+    """REVERSÃO DELIBERADA (261209-cot) — ver o guardião acima. Era
+    `..._sem_token_NAO_cai_pro_yahoo`."""
+    from app import brapi
+    monkeypatch.delenv("BRAPI_TOKEN", raising=False)
+    brapi.reset_quote_cache()
+
+    async def fake_yahoo(ts):
+        return {t: {"t": t, "price": 7.0, "change": 0.0,
+                    "previousClose": 7.0, "currency": "BRL"} for t in ts}
+    monkeypatch.setattr(yahoo, "get_quotes", fake_yahoo)
+    out = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))
+    assert out["PETR4"]["source"] == "yahoo" and out["PETR4"]["price"] == 7.0
+    assert out["PETR4"]["motivoBrapi"] == "sem_token"
+
+
+def test_exclusive_brapi_e_yahoo_falham_marcador_com_motivo_real(monkeypatch):
+    """261209-cot (A2): sem cotação nas duas fontes vira marcador com o
+    motivo REAL e estruturado — nunca 'provável rate-limit'."""
     from app import brapi, brapi_budget as bb
     monkeypatch.setenv("BRAPI_TOKEN", "tok-teste")
     brapi.reset_quote_cache()
     monkeypatch.setattr(bb, "pode_gastar", lambda fatia, now=None: False)
 
-    async def yahoo_nao_deveria_ser_chamado(ts):
-        raise AssertionError("modo exclusivo NUNCA pode chamar o yahoo como backup")
-    monkeypatch.setattr(yahoo, "get_quotes", yahoo_nao_deveria_ser_chamado)
+    async def yahoo_fora(ts):
+        return {t: {"t": t, "price": None, "change": 0, "error": "HTTP 429"} for t in ts}
+    monkeypatch.setattr(yahoo, "get_quotes", yahoo_fora)
     try:
         out = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))
-        assert out["PETR4"]["price"] is None
-        assert out["PETR4"]["source"] == "brapi"
-        assert "orçamento" in out["PETR4"]["error"] or "cota" in out["PETR4"]["error"]
+        q = out["PETR4"]
+        assert q["price"] is None
+        assert q["motivo"] == "yahoo_falhou" and q["motivoBrapi"] == "orcamento"
+        assert "orçamento" in q["error"] and "429" in q["error"]
     finally:
         brapi.reset_quote_cache()
 
 
-def test_exclusive_brapi_sem_token_NAO_cai_pro_yahoo(monkeypatch):
+def test_exclusive_yahoo_levanta_vira_marcador_sem_derrubar(monkeypatch):
     from app import brapi
     monkeypatch.delenv("BRAPI_TOKEN", raising=False)
     brapi.reset_quote_cache()
 
-    async def yahoo_nao_deveria_ser_chamado(ts):
-        raise AssertionError("modo exclusivo NUNCA pode chamar o yahoo como backup")
-    monkeypatch.setattr(yahoo, "get_quotes", yahoo_nao_deveria_ser_chamado)
+    async def yahoo_explode(ts):
+        raise RuntimeError("rede fora")
+    monkeypatch.setattr(yahoo, "get_quotes", yahoo_explode)
+    out = asyncio.run(cp.get_quotes_exclusive(["PETR4", "VALE3"], source="brapi"))
+    assert out["PETR4"]["price"] is None and out["VALE3"]["price"] is None
+    assert out["PETR4"]["motivoBrapi"] == "sem_token" and "rede fora" in out["PETR4"]["error"]
+
+
+def test_exclusive_uma_fonte_por_ticker_e_backup_em_lote_unico(monkeypatch):
+    """A1c: cada ticker tem exatamente UMA fonte no lote; os que a brapi não
+    serviu descem num ÚNICO `yahoo.get_quotes` (sem consulta duplicada)."""
+    from app import brapi, brapi_budget as bb
+    monkeypatch.setenv("BRAPI_TOKEN", "tok-teste")
+    brapi.reset_quote_cache()
+    monkeypatch.setattr(bb, "pode_gastar", lambda fatia, now=None: True)
+    monkeypatch.setattr(bb, "debita", lambda fatia, n=1, now=None: None)
+
+    async def fake_fetch(symbol, params):
+        if symbol != "PETR4":
+            raise brapi.BrapiIndisponivel("brapi: HTTP 500")
+        return {"results": [{"symbol": symbol, "regularMarketPrice": 10.0,
+                             "regularMarketPreviousClose": 9.5, "currency": "BRL"}]}
+    monkeypatch.setattr(brapi, "_fetch_json", fake_fetch)
+    chamadas = []
+
+    async def fake_yahoo(ts):
+        chamadas.append(sorted(ts))
+        return {t: {"t": t, "price": 20.0, "change": 0.0,
+                    "previousClose": 20.0, "currency": "BRL"} for t in ts}
+    monkeypatch.setattr(yahoo, "get_quotes", fake_yahoo)
+    try:
+        out = asyncio.run(cp.get_quotes_exclusive(["PETR4", "VALE3", "ITUB4"], source="brapi"))
+        assert out["PETR4"]["source"] == "brapi" and out["PETR4"]["price"] == 10.0
+        assert out["VALE3"]["source"] == "yahoo" and out["ITUB4"]["source"] == "yahoo"
+        assert out["VALE3"]["motivoBrapi"] == "http"
+        assert chamadas == [["ITUB4", "VALE3"]]
+    finally:
+        brapi.reset_quote_cache()
+
+
+def test_exclusive_fallback_desligavel_por_env(monkeypatch):
+    """Válvula operacional: `B3_AGENT_FALLBACK_YAHOO=0` volta ao exclusivo
+    puro (marcador com motivo, sem tocar o Yahoo)."""
+    from app import brapi
+    monkeypatch.delenv("BRAPI_TOKEN", raising=False)
+    monkeypatch.setenv("B3_AGENT_FALLBACK_YAHOO", "0")
+    brapi.reset_quote_cache()
+
+    async def yahoo_nao(ts):
+        raise AssertionError("fallback desligado não pode chamar o yahoo")
+    monkeypatch.setattr(yahoo, "get_quotes", yahoo_nao)
     out = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))
-    assert out["PETR4"]["price"] is None and "BRAPI_TOKEN" in out["PETR4"]["error"]
+    assert out["PETR4"]["price"] is None and out["PETR4"]["motivo"] == "sem_token"
+    assert "BRAPI_TOKEN" in out["PETR4"]["error"]
 
 
 def test_exclusive_falha_de_um_ticker_nao_derruba_o_lote(monkeypatch):
@@ -536,6 +636,12 @@ def test_exclusive_falha_de_um_ticker_nao_derruba_o_lote(monkeypatch):
         return {"results": [{"symbol": symbol, "regularMarketPrice": 10.0,
                              "regularMarketPreviousClose": 9.5, "currency": "BRL"}]}
     monkeypatch.setattr(brapi, "_fetch_json", fake_fetch)
+
+    # 261209-cot: com o fallback, RUIM3 desce ao Yahoo — stub sem rede, que
+    # também falha, para o guardião continuar testando o marcador por ticker.
+    async def yahoo_sem_ruim3(ts):
+        return {t: {"t": t, "price": None, "change": 0, "error": "sem cotacao"} for t in ts}
+    monkeypatch.setattr(yahoo, "get_quotes", yahoo_sem_ruim3)
     try:
         out = asyncio.run(cp.get_quotes_exclusive(["PETR4", "RUIM3"], source="brapi"))
         assert out["PETR4"]["price"] == 10.0
