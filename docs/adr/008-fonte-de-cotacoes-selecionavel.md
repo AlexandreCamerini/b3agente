@@ -190,3 +190,54 @@ para a outra fonte.
   Alex** — `SPOT_INTERVALO_DEFAULT_S` e `B3_BRAPI_COTA_MES` não mudam; a
   brapi cobre a abertura do pregão e o Yahoo assume o resto do dia via
   hard-stop, comportamento já existente do orçamento (Fase 2).
+
+## Adendo (09/12/2026) — o agente cai para o Yahoo, rotulado (supera parte do adendo de 11/08)
+
+**Por que o adendo de 11/08 não vale mais como estava.** O último item dele
+aceitou o risco de ~9× a cota sob a premissa "o Yahoo assume o resto do dia
+via hard-stop". Isso era verdade para tela/watchlist (`get_quote`/
+`get_quotes`), **falso para o agente**: no modo exclusivo, brapi negada virava
+`price=None` e o ciclo pulava a posição. A auditoria de 2026-12-09 (achados
+A1 e M6, `docs/AUDITORIA-disparo-ordens-2026-12-09.md`) provou em produção: o
+DNS do Railway de 08/12 mostra o backend resolvendo `brapi.dev` a cada ~5 min
+até 15:15 BRT e zero lookups depois — `brapi_budget` negando localmente com a
+fatia `spot` (compartilhada com as telas) esgotada. Das 15:15 às 16:55,
+nenhum stop/alvo/pendente de nenhum usuário foi avaliado, e nada avisava.
+
+**Decisão (quick 261209-cot):**
+
+1. **Fatia própria do agente no orçamento.** `brapi_budget` ganha a fatia
+   `agente` (80/700 do teto diário — 81 req/dia com a cota padrão), tirada da
+   reserva (123 → 42). O teto diário (cota ÷ 21) e o mensal (15.000) não
+   mudam. As telas nunca debitam `agente`, então não conseguem zerar o
+   ciclo. A fatia sozinha não cobre um pregão inteiro (13 tickers × ciclo de
+   15 min ≈ 364 req/dia; o cache de spot compartilhado absorve parte) — ela
+   protege a prioridade, não garante o dia.
+2. **Backup Yahoo para o agente, rotulado.** `get_quotes_exclusive` (nome
+   mantido) tenta a brapi por ticker; o que ela não servir (sem token,
+   orçamento negado, erro HTTP) desce num **único lote** ao Yahoo, o backup
+   oficial deste ADR. O quote servido assim leva `source: "yahoo"`,
+   `fallback: true` e `motivoBrapi`; o Diário do usuário diz "cotação de
+   reserva (Yahoo, backup oficial)" e o motivo; o evento de venda carrega
+   `fonte`/`fallback` estruturados. É dado real e rotulado (princípios 3 e 4
+   do CLAUDE.md), não valor inventado.
+3. **Coerência redefinida.** A preocupação de 11/08 era a base de preço
+   trocar de fonte no meio da avaliação. A regra agora é: **cada ticker tem
+   exatamente uma fonte por ciclo** (o getter é chamado uma vez por ciclo, e
+   o mesmo ticker nunca é consultado nas duas). Tickers diferentes no mesmo
+   ciclo podem vir de fontes diferentes — aceitável, porque cada decisão de
+   stop/alvo é por posição e usa um preço só. O custo de NÃO fazer isso foi
+   medido: horas sem proteção nenhuma.
+4. **Sem cotação nas duas fontes** não some: marcador com `motivo`/
+   `motivoBrapi`; o ciclo registra o motivo real no Diário (não mais
+   "provável rate-limit"), loga `obslog` warn e o laço agendado manda push
+   "Sem cotação — stop/alvo não avaliados" no máximo 1×/usuário/dia (classe
+   `protecao`). A passada sem cotação não consome o intervalo do usuário.
+
+- Env nova: **`B3_AGENT_FALLBACK_YAHOO`** (default ligado; `0` volta ao
+  exclusivo puro de 11/08, como válvula operacional).
+- `B3_AGENT_QUOTE_SOURCE=yahoo` continua valendo (Yahoo como fonte única).
+- Pendentes e snapshot de fechamento usam o mesmo getter e herdam o backup.
+- Em aberto: o Achado 2 de 11/08 (default projeta ~9× a cota) segue aceito;
+  com o backup do agente, o custo do esgotamento deixou de ser "sem
+  proteção" e passou a ser "proteção com preço do Yahoo".
