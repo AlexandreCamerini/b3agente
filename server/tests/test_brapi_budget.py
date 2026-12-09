@@ -41,8 +41,12 @@ def test_teto_e_fatias_derivam_da_cota():
     assert bb.teto_dia() == 15000 // 21 == 714
     assert bb.fatia_limite("spot") == int(714 * 400 / 700) == 408
     assert bb.fatia_limite("delta") == int(714 * 150 / 700) == 153
-    soma = sum(bb.fatia_limite(f) for f in ("spot", "delta", "fund"))
-    assert bb._reserva_limite() == 714 - soma > 0
+    # 261209-cot (auditoria A1, 2026-12-09): a fatia `agente` saiu da reserva
+    # — o guardião passa a somar as QUATRO fatias. A reserva continua sendo o
+    # resto do teto (e positiva); o teto do dia e o mensal não mudaram.
+    assert bb.fatia_limite("agente") == int(714 * 80 / 700) == 81
+    soma = sum(bb.fatia_limite(f) for f in ("spot", "delta", "fund", "agente"))
+    assert bb._reserva_limite() == 714 - soma == 42 > 0
 
 
 def test_cota_ajustavel_por_env_sem_deploy(monkeypatch):
@@ -335,3 +339,26 @@ def test_trava_e_reentrante_como_no_irmao():
     with bb.BRAPI_BUDGET_LOCK:
         with bb.BRAPI_BUDGET_LOCK:      # reentrada: não pode bloquear
             assert True
+
+
+# ---------------------------------------------------------------------------
+# 261209-cot (auditoria A1, 2026-12-09): fatia própria do agente
+# ---------------------------------------------------------------------------
+# Prova de produção: a fatia `spot` (+ reserva) era a mesma das telas; quando
+# esgotava às 15:15 BRT, o ciclo do agente ficava sem cotação até o fechamento.
+def test_telas_esgotando_spot_e_reserva_nao_tiram_a_fatia_do_agente():
+    while bb.reservar("spot", now=TER_11H):       # telas consomem tudo que podem
+        pass
+    assert bb.pode_gastar("spot", now=TER_11H) is False
+    # o agente ainda tem a fatia inteira dele
+    for _ in range(bb.fatia_limite("agente")):
+        assert bb.reservar("agente", now=TER_11H) is True
+    assert bb.reservar("agente", now=TER_11H) is False
+    # e o teto do dia nunca é ultrapassado
+    assert bb.snapshot(now=TER_11H)["total"] <= bb.teto_dia()
+
+
+def test_fatia_do_agente_aparece_no_snapshot():
+    snap = bb.snapshot(now=TER_11H)
+    assert "agente" in snap["fatias"]
+    assert snap["fatias"]["agente"]["limite"] == bb.fatia_limite("agente")

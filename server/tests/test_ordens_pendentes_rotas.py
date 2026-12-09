@@ -36,6 +36,17 @@ from app import pregao as pregao_mod
 
 
 @pytest.fixture(autouse=True)
+def _sem_backup_yahoo_no_ciclo_imediato(monkeypatch):
+    """261209-cot: o ciclo do agente ganhou backup Yahoo (auditoria A1). As
+    rotas daqui disparam o ciclo imediato contra o getter REAL; sem isto, 8
+    testes passariam a ir à rede do Yahoo (cotação real, não determinística).
+    Desligar o backup devolve exatamente o comportamento de antes (marcador
+    sem preço, sem rede) — o fallback tem testes próprios em
+    test_candle_provider.py."""
+    monkeypatch.setenv("B3_AGENT_FALLBACK_YAHOO", "0")
+
+
+@pytest.fixture(autouse=True)
 def _app_main_isolado():
     original = sys.modules.get("app.main")
     yield

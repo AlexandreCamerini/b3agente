@@ -133,7 +133,12 @@ def test_cotacao_ausente_gera_aviso_diagnostico():
     asyncio.run(agent.run_cycle_for(c, uid, _sem_preco, origem="agendado"))
     log = db.kv_get(c, "agentLog", [], user_id=uid)
     joined = " ".join(e["text"] for e in log)
-    assert "SEM cotação" in joined and "XPTO9" in joined and "rate-limit" in joined
+    # 261209-cot (auditoria A2, 2026-12-09): o Diário dizia "provável
+    # rate-limit do provedor" — um PALPITE que escondeu, em produção, a cota
+    # da brapi esgotada desde as 15:15 BRT. Agora o texto carrega o motivo que
+    # a fonte devolveu (aqui, "429") e diz o que deixou de ser avaliado.
+    assert "SEM cotação" in joined and "XPTO9" in joined and "429" in joined
+    assert "provável rate-limit" not in joined and "stop/alvo" in joined
     c.close()
 
 
