@@ -231,3 +231,27 @@ def test_ciclo_sem_aparelho_conta_uma_falha_e_deixa_um_warn(monkeypatch):
     log = db.kv_get(m._conn, "agentLog", [], user_id=uid) or []
     assert len([e for e in log if "NÃO entregue" in e.get("text", "")]) == 1
     assert push.info_for(m._conn, uid)["ultimos"][0]["enviados"] == 0
+
+
+# ------------------------------------------------ A8: frase canônica
+def test_protecao_sem_operador_txt_por_modo():
+    from app import skill_ref
+    op = skill_ref.protecao_sem_operador_txt("operador", "aviso_titulo")
+    ed = skill_ref.protecao_sem_operador_txt("educacional", "aviso_titulo")
+    assert op and ed and op != ed
+    assert skill_ref.protecao_sem_operador_txt("marciano", "aviso_texto") == \
+        skill_ref.protecao_sem_operador_txt("educacional", "aviso_texto")
+    import pytest
+    with pytest.raises(KeyError):
+        skill_ref.protecao_sem_operador_txt("operador", "nao-existe")
+
+
+def test_status_expoe_protecao_sem_operador(monkeypatch):
+    """O banner da tela do Operador lê este booleano (A8)."""
+    client, m = _cliente(monkeypatch)
+    h, uid = _registrar(client, "a8@push-funil.dev", m=m)
+    db.kv_set(m._conn, "positions", [{"t": "PETR4", "qty": 100, "avg": 30.0, "stop": 28.0}], user_id=uid)
+    db.kv_set(m._conn, "agent", {"serverEnabled": False}, user_id=uid)
+    assert client.get("/api/agent/status", headers=h).json()["minhaProtecaoSemOperador"] is True
+    db.kv_set(m._conn, "agent", {"serverEnabled": True}, user_id=uid)
+    assert client.get("/api/agent/status", headers=h).json()["minhaProtecaoSemOperador"] is False
