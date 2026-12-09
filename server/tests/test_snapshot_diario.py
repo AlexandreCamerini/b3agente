@@ -362,3 +362,34 @@ def test_feitas_persistido_em_lote_e_no_fim():
     assert r["gravadas"] == n and r["pendentesRestantes"] == 0
     assert escritas == [sd.LOTE_FEITAS, sd.LOTE_FEITAS * 2, n]
     assert sd._ler_feitas(c, HOJE) == {f"u{i:04d}" for i in range(n)}
+
+
+def test_m7_lote_sem_cotacao_loga_erro_e_motivo_em_warn():
+    """261209-cot (auditoria M7, 2026-12-09): em produção o log saía
+    `gravadas=0/15 semCotacao=0 erros=0` — falha TOTAL parecendo zero, porque
+    os contadores são de CONTAS e o ramo do lote vazio não dizia o erro. Agora
+    a linha traz `erro=`, o motivo que a fonte devolveu e sai em warn."""
+    from app import obslog
+    c = _conn(); _seed(c, "u1", 1, [_pos("PETR4")])
+
+    async def sem_preco(tickers):
+        return {t: {"t": t, "price": None, "motivo": "yahoo_falhou",
+                    "error": "brapi: orçamento diário da brapi esgotado; Yahoo (backup): HTTP 429"}
+                for t in tickers}
+
+    _run(c, sem_preco, dt(17, 6))
+    linhas = [e for e in obslog.recent(20, cat="agent") if "snapshot-diario" in e["msg"]]
+    assert linhas
+    ult = linhas[0]
+    texto = ult["msg"] + " " + str(ult.get("extra"))
+    assert ult["level"] == "warn"
+    assert "erro=nenhuma cotação válida no lote" in texto
+    assert "orçamento" in texto
+
+
+def test_m7_tick_com_gravacao_segue_info():
+    from app import obslog
+    c = _conn(); _seed(c, "u1", 1, [_pos("PETR4")])
+    _run(c, _getter({"PETR4": 31.0}), dt(17, 6))
+    ult = [e for e in obslog.recent(20, cat="agent") if "snapshot-diario" in e["msg"]][0]
+    assert ult["level"] == "info" and "gravadas=1/1" in ult["msg"]

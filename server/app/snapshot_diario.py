@@ -205,6 +205,11 @@ async def run_tick(conn, quotes_getter, now: datetime) -> dict:
         if not validas:
             res["erro"] = "nenhuma cotação válida no lote"
             res["tickersSemCotacao"] = tickers[:MAX_TICKERS_SEM_COTACAO]
+            # M7 (auditoria 2026-12-09): o motivo que a fonte devolveu (ex.:
+            # orçamento da brapi esgotado) — só para o log; sem ele a falha
+            # total parecia "zero" nas linhas de produção.
+            _q0 = quotes.get(tickers[0]) if isinstance(quotes.get(tickers[0]), dict) else {}
+            res["motivoSemCotacao"] = str(_q0.get("error") or _q0.get("motivo") or "")[:200] or None
             return res
         res["fonte"] = _fonte_conta([{"t": t, "qty": 1} for t in validas], quotes)
 
@@ -286,9 +291,17 @@ async def maybe_run(conn, quotes_getter, now: Optional[datetime] = None) -> Opti
             perdido=False, tickers=res["tickers"], tickersSemCotacao=res["tickersSemCotacao"],
             fonte=res["fonte"], erro=res["erro"])
         db.marcar_job(conn, JOB_NOME, LAST_RUN)
+        # M7 (auditoria 2026-12-09): `semCotacao`/`erros` contam CONTAS, então
+        # o lote inteiro sem cotação saía `gravadas=0/15 semCotacao=0 erros=0`
+        # — falha total com cara de zero. Agora a linha traz `erro=` e o
+        # motivo da fonte, e sobe para warn quando nada foi gravado.
+        _erro = res.get("erro")
         obslog.log("agent", f"snapshot-diario: gravadas={res['gravadas']}/{res['contas']} "
-                            f"semCotacao={res['puladasSemCotacao']} erros={res['erros']}",
-                   tickersSemCotacao=",".join(res["tickersSemCotacao"]))
+                            f"semCotacao={res['puladasSemCotacao']} erros={res['erros']}"
+                            + (f" erro={_erro}" if _erro else ""),
+                   level="warn" if (_erro or (res["contas"] and not res["gravadas"])) else "info",
+                   tickersSemCotacao=",".join(res["tickersSemCotacao"]),
+                   **({"motivo": res["motivoSemCotacao"]} if res.get("motivoSemCotacao") else {}))
         if res["pendentesRestantes"] == 0 and res["erro"] is None:
             db.kv_set(conn, K_LAST_RUN, now.date().isoformat(), user_id=None)
         return res
