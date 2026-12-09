@@ -484,9 +484,12 @@ function serverStore() {
 // sem plugin nativo e sem import dinamico - nada que possa "travar" no boot.
 // Chaves do agente que o SERVIDOR é dono (putAgent as envia; cycle logado as adota de volta).
 // Hoisted de putAgent na quick 261021-spd para os dois usos não divergirem.
+// Quick 261209-psh (A7): `allocPct` entra — o slider do iPhone não chegava ao
+// servidor, que dimensionava a entrada automática com o default de 5%.
+// Guardião: web/tests/test_agent_server_keys_alloc.mjs (toda chave de agent_params).
 const SERVER_KEYS = ["serverEnabled", "mode", "rules", "trailingPct", "trailingMode",
                      "trailingAtrMult", "trailingLookback", "alvoDinamico", "maxOpsDia",
-                     "maxValorOp", "intervalMin", "lastSeenAt", "entradaAuto"];
+                     "maxValorOp", "intervalMin", "lastSeenAt", "entradaAuto", "allocPct"];
 
 function deviceStore() {
   // FASE 3 (item 1): escopo por usuário NO APARELHO. Anônimo usa a chave BASE
