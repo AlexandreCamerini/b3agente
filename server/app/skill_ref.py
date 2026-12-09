@@ -853,6 +853,29 @@ def rebaixamento_operador_txt(modo: str, chave: str) -> str:
     return REBAIXAMENTO_OPERADOR[modo if modo in REBAIXAMENTO_OPERADOR else "educacional"][chave]
 
 
+# Quick 261209-psh (auditoria 2026-12-09, A8): banner de proteção armada com o
+# Operador no servidor desligado (`/api/agent/status.minhaProtecaoSemOperador`,
+# regra em `agent.list_protecao_sem_operador`). Espelho byte a byte em copy.js
+# `COPY[modo].protecaoSemOperador`, travado por test_vocabulario_espelho.mjs.
+PROTECAO_SEM_OPERADOR = {
+    "operador": {
+        "aviso_titulo": "Stop/alvo armados, Operador no servidor desligado",
+        "aviso_texto": "Com o app fechado ninguém acompanha o preço: a proteção só é avaliada com o app aberto. Ligue o Operador no servidor para cobrir o pregão.",
+        "botao_ligar": "Ligar o Operador no servidor",
+    },
+    "educacional": {
+        "aviso_titulo": "Seu stop/alvo só vale com o app aberto",
+        "aviso_texto": "Você armou stop ou alvo numa posição simulada, mas o Operador no servidor está desligado. Sem ele, ninguém acompanha o preço enquanto o app está fechado, e a proteção não é avaliada. Ligue o Operador no servidor na tela do Operador IA.",
+        "botao_ligar": "Ligar o Operador no servidor",
+    },
+}
+
+
+def protecao_sem_operador_txt(modo: str, chave: str) -> str:
+    """Frase de PROTECAO_SEM_OPERADOR. Modo desconhecido cai em educacional;
+    chave desconhecida levanta KeyError (falha alta, nunca frase vazia)."""
+    return PROTECAO_SEM_OPERADOR[modo if modo in PROTECAO_SEM_OPERADOR else "educacional"][chave]
+
 # Fase 50 — marcos do motor (D-06..D-16). Espelho byte a byte em copy.js
 # `COPY[modo].marcosPlano`, travado por test_vocabulario_espelho.mjs. Uma string
 # literal por linha, sem aspas internas. Chaves IDÊNTICAS nos dois modos.

@@ -71,8 +71,11 @@ ok("só chama putConfig com o objeto `enviar`",
    && (persistence.match(/api\.putConfig\(/g) || []).length === 1);
 
 // Não manda requisição vazia quando o patch não tocou nenhum dos três.
+// NOTA 261209-psh (M2): a chamada ganhou bloco (try/catch que reverte o local
+// se o servidor recusa) — a regra travada é a mesma: só chama com `enviar`
+// não vazio. O comportamento do revert é travado em test_reconciliar_operador.mjs.
 ok("não chama o servidor quando nada relevante mudou",
-   /if \(Object\.keys\(enviar\)\.length\) await api\.putConfig\(enviar\);/.test(persistence));
+   /if \(Object\.keys\(enviar\)\.length\) \{[\s\S]{0,80}?await api\.putConfig\(enviar\);/.test(persistence));
 
 // Ligar "operador" exige o termo no mesmo patch quando o servidor ainda não o
 // tem (store.set_config: sem termo, o modo NÃO muda, silenciosamente).

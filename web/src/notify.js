@@ -335,7 +335,7 @@ export async function openSettings() {
 // FASE 3.3b — push remoto (APNs) para as ações do agente server-side.
 // O plugin @capacitor/push-notifications só existe após npm install + cap sync;
 // fora do build (ou sem a capability no Xcode) isto degrada com motivo claro.
-export async function registerPush(sendTokenToServer) {
+export async function registerPush(sendTokenToServer, opts = {}) {
   if (!isNative) return { ok: false, reason: "push remoto é do app iOS (web usa o agente em foreground)" };
   let P = null;
   try {
@@ -344,21 +344,46 @@ export async function registerPush(sendTokenToServer) {
   } catch (e) {
     return { ok: false, reason: "plugin de push ausente no build — rode scripts/instalar.sh --iphone (npm install + cap sync) e ative a capability Push no Xcode" };
   }
+  return registrarComPlugin(P, sendTokenToServer, opts);
+}
+
+// Quick 261209-psh (auditoria 2026-12-09, A4): o token só era registrado no
+// toque em "Ativar push" — reinstalar o app, trocar de aparelho ou a Apple
+// renovar o token deixava a conta sem aparelho e o push do stop morria calado.
+// `silent: true` é o caminho do BOOT logado: lê a permissão com
+// `checkPermissions()` e NUNCA chama `requestPermissions()` (pedir permissão
+// sem gesto do usuário é proibido pela HIG e queima a única pergunta do iOS).
+// Sem permissão concedida → noop com `skipped`. Idempotente no servidor
+// (`push.register_token` deduplica). Exportada com o plugin injetável para o
+// teste rodar sem aparelho; listeners são removidos ao resolver para não
+// acumular um por chamada.
+export async function registrarComPlugin(P, sendTokenToServer, { silent = false, timeoutMs = 15000 } = {}) {
   try {
-    const perm = await P.requestPermissions();
-    if (perm.receive !== "granted") return { ok: false, reason: "permissão de notificação negada em Ajustes" };
+    const perm = silent ? await P.checkPermissions() : await P.requestPermissions();
+    if (!perm || perm.receive !== "granted") {
+      return silent
+        ? { ok: false, skipped: true, reason: "permissão de notificação ainda não concedida" }
+        : { ok: false, reason: "permissão de notificação negada em Ajustes" };
+    }
+    const handles = [];
+    const limpar = () => { for (const h of handles) { try { h && h.remove && h.remove(); } catch { /* noop */ } } };
     return await new Promise((resolve) => {
-      P.addListener("registration", async (tk) => {
+      let feito = false;
+      const fim = (v) => { if (feito) return; feito = true; clearTimeout(timer); limpar(); resolve(v); };
+      const timer = setTimeout(() => fim({ ok: false, reason: "tempo esgotado no registro do push" }), timeoutMs);
+      // handle que chega DEPOIS do fim (addListener é assíncrono) sai na hora
+      const guardar = (h) => { if (feito) { try { h && h.remove && h.remove(); } catch { /* noop */ } } else handles.push(h); };
+      Promise.resolve(P.addListener("registration", async (tk) => {
         try {
           const r = await sendTokenToServer(tk.value);
-          resolve({ ok: true, apnsConfigured: !!(r && r.apnsConfigured) });
+          fim({ ok: true, apnsConfigured: !!(r && r.apnsConfigured) });
         } catch (e2) {
-          resolve({ ok: false, reason: (e2 && e2.message) || String(e2) });
+          fim({ ok: false, reason: (e2 && e2.message) || String(e2) });
         }
-      });
-      P.addListener("registrationError", (err) => resolve({ ok: false, reason: (err && err.error) || "falha no registro APNs" }));
+      })).then(guardar);
+      Promise.resolve(P.addListener("registrationError", (err) => fim({ ok: false, reason: (err && err.error) || "falha no registro APNs" })))
+        .then(guardar);
       P.register();
-      setTimeout(() => resolve({ ok: false, reason: "tempo esgotado no registro do push" }), 15000);
     });
   } catch (e) {
     return { ok: false, reason: (e && e.message) || String(e) };

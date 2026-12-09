@@ -768,6 +768,12 @@ export const COPY = {
       botao_bloqueado: "Mercado fechado — abre às {abertura}",
       botao_bloqueado_sem_hora: "Mercado fechado — execução só no pregão",
     },
+    // Quick 261209-psh (A8): espelho byte a byte de skill_ref.PROTECAO_SEM_OPERADOR.
+    protecaoSemOperador: {
+      aviso_titulo: "Seu stop/alvo só vale com o app aberto",
+      aviso_texto: "Você armou stop ou alvo numa posição simulada, mas o Operador no servidor está desligado. Sem ele, ninguém acompanha o preço enquanto o app está fechado, e a proteção não é avaliada. Ligue o Operador no servidor na tela do Operador IA.",
+      botao_ligar: "Ligar o Operador no servidor",
+    },
     // Quick 261014-upj (2026-10-14): espelho byte a byte de skill_ref.REBAIXAMENTO_OPERADOR.
     rebaixamentoOperador: {
       diario_execucao: "Você saiu do Modo Operador, então a execução automática no stop e no alvo foi desligada: o Operador passou a apenas sinalizar. Se voltar ao Modo Operador, ela não religa sozinha — é preciso escolher Executar de novo na tela do Operador IA.",
@@ -2337,6 +2343,12 @@ export const COPY = {
       opcao_bloqueada_acao: "Aguarde a abertura do pregão para executar. Cadeia, escada e payoff seguem disponíveis para análise.",
       botao_bloqueado: "Mercado fechado — abre às {abertura}",
       botao_bloqueado_sem_hora: "Mercado fechado — execução só no pregão",
+    },
+    // Quick 261209-psh (A8): espelho byte a byte de skill_ref.PROTECAO_SEM_OPERADOR.
+    protecaoSemOperador: {
+      aviso_titulo: "Stop/alvo armados, Operador no servidor desligado",
+      aviso_texto: "Com o app fechado ninguém acompanha o preço: a proteção só é avaliada com o app aberto. Ligue o Operador no servidor para cobrir o pregão.",
+      botao_ligar: "Ligar o Operador no servidor",
     },
     // Quick 261014-upj (2026-10-14): espelho byte a byte de skill_ref.REBAIXAMENTO_OPERADOR.
     rebaixamentoOperador: {

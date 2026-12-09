@@ -85,6 +85,59 @@ def _registrar_push_falho() -> None:
     PUSH_FAIL_TODAY["falhas"] += 1
 
 
+def _contar_entrega(resultado) -> None:
+    """Quick 261209-psh (A5): falha de ENTREGA também conta, não só exceção.
+    `send_to_user` nunca levanta nos casos que importam (sem APNs, sem
+    aparelho, token rejeitado) — devolve `sent=0`. `None` (os espiões dos
+    testes e qualquer `notify_push` que não devolve diagnóstico) é resultado
+    desconhecido: não conta."""
+    if isinstance(resultado, dict) and not resultado.get("sent"):
+        _registrar_push_falho()
+
+
+async def _avisar(notify_push, uid, titulo, corpo, extra) -> None:
+    """Um envio do funil, best-effort: exceção e entrega zero contam falha."""
+    try:
+        _contar_entrega(await notify_push(uid, titulo, corpo, extra=extra))
+    except Exception:  # noqa: BLE001 — push é best-effort
+        _registrar_push_falho()
+
+
+async def push_eventos_executados(conn, uid, res, notify_push) -> int:
+    """Funil ÚNICO de push das execuções de um ciclo (quick 261209-psh, A6).
+
+    Antes este bloco morava inline no `scheduler_loop`, e `/api/cycle`, o ciclo
+    imediato e o run-now chamavam `run_cycle_for` sem push: um stop executado
+    por eles nunca notificava, e o laço não repete porque a posição já foi
+    vendida. Agora os quatro caminhos passam por aqui.
+
+    260824-i45 (itens 1 e 2): itera sobre os EVENTOS, preservando o filtro
+    `kind == "buy"` (execução). O modo vem do próprio retorno do ciclo.
+    260824-kc2: gate por CLASSE antes do envio — o evento já foi persistido por
+    `run_cycle_for`, desligar a classe silencia a interrupção, nunca o rastro.
+    Classe silenciada não é falha. Devolve quantos envios foram tentados."""
+    if not uid or notify_push is None or not (res or {}).get("executed"):
+        return 0
+    from . import push  # import local: sem ciclo de import
+    _modo = "operador" if res.get("appMode") == "operador" else "educacional"
+    _prefs = push.prefs_for(conn, uid)
+    n = 0
+    for e in res.get("events") or []:
+        if e.get("kind") != "buy":
+            continue
+        _classe = push.classe_do_evento(e.get("tag"))
+        if _classe and not (_prefs or {}).get(_classe, True):
+            continue
+        _tk = str(e.get("t") or "")
+        _extra = {"kind": "operador"}
+        if _TICKER_PUSH_RE.match(_tk):
+            _extra["t"] = _tk
+        await _avisar(notify_push, uid, skill_ref.push_titulo(_modo, e.get("tag"), _tk),
+                      skill_ref.push_corpo(_modo, e.get("tag"), e, e["text"]), _extra)
+        n += 1
+    return n
+
+
 # ADR-012 (Fase 4): campos hoje só em memória, capturados 1x/dia pro portal
 # admin ganhar tendência (Visão Geral/Custos). Gate persistido — mesmo
 # motivo de qa/42 pra analysis_outcomes: memória zera no deploy, sem gate
@@ -1953,12 +2006,12 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                                     _extra = {"kind": "ordem"}
                                     if _TICKER_PUSH_RE.match(_tk):
                                         _extra["t"] = _tk
-                                    try:
-                                        await notify_push(uid, skill_ref.push_titulo(_modo, ev.get("tag"), _tk),
-                                                          skill_ref.push_corpo(_modo, ev.get("tag"), ev, ev["text"]),
-                                                          extra=_extra)
-                                    except Exception:  # noqa: BLE001 — push é best-effort
-                                        _registrar_push_falho()
+                                    # 261209-psh (A5): `_avisar` conta também a
+                                    # entrega zero, não só a exceção.
+                                    await _avisar(notify_push, uid,
+                                                  skill_ref.push_titulo(_modo, ev.get("tag"), _tk),
+                                                  skill_ref.push_corpo(_modo, ev.get("tag"), ev, ev["text"]),
+                                                  _extra)
                         LAST_PENDING.update(at=datetime.now(BRT).strftime("%d/%m %H:%M"),
                                             escopos=len(escopos), executadas=_executadas,
                                             canceladas=_canceladas, erro=None)
@@ -2014,37 +2067,10 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                             LAST_USER_RUN[uid] = _ult
                             # A2: aviso ativo, 1x/usuário/dia, classe protecao.
                             await _push_sem_cotacao(conn, uid, r, push)
-                        if notify_push and r["executed"]:
-                            # 260824-i45 (itens 1 e 2): itera sobre os EVENTOS
-                            # (não sobre uma lista de textos), preservando o
-                            # filtro `kind == "buy"`. O modo vem do próprio
-                            # retorno do ciclo — sem leitura de kv extra.
-                            _modo = "operador" if r.get("appMode") == "operador" else "educacional"
-                            # 260824-kc2: uma leitura de prefs por uid, aqui
-                            # dentro (só quando o ciclo executou algo), serve
-                            # todos os eventos desta passada.
-                            _prefs = push.prefs_for(conn, uid)
-                            for e in r["events"]:
-                                if e.get("kind") != "buy":
-                                    continue
-                                # Gate por CLASSE, antes do envio e sem tocar
-                                # em `LAST_RUN["executadas"]` (já contabilizado
-                                # acima). Os eventos seguem persistidos por
-                                # `run_cycle_for`: o rastro em `agent.events`
-                                # não depende da preferência de push.
-                                _classe = push.classe_do_evento(e.get("tag"))
-                                if _classe and not (_prefs or {}).get(_classe, True):
-                                    continue
-                                _tk = str(e.get("t") or "")
-                                _extra = {"kind": "operador"}
-                                if _TICKER_PUSH_RE.match(_tk):
-                                    _extra["t"] = _tk
-                                try:
-                                    await notify_push(uid, skill_ref.push_titulo(_modo, e.get("tag"), _tk),
-                                                      skill_ref.push_corpo(_modo, e.get("tag"), e, e["text"]),
-                                                      extra=_extra)
-                                except Exception:  # noqa: BLE001 — push é best-effort
-                                    _registrar_push_falho()
+                        # Quick 261209-psh (A6): funil único — o mesmo de /api/cycle,
+                        # ciclo imediato e run-now (filtro buy, prefs, `t`, contagem
+                        # de entrega). Ver `push_eventos_executados`.
+                        await push_eventos_executados(conn, uid, r, notify_push)
                     except Exception as e:  # noqa: BLE001 — 1 usuário não derruba o laço
                         LAST_USER_RUN[uid] = _ult   # M4: ciclo com erro não consome o intervalo
                         _erros.append(f"{uid[:8]}…: {e}")
