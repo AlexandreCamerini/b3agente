@@ -10044,6 +10044,17 @@ export default function App() {
     if (!data || !data.config) return;
     setVozConfig({ ativa: data.config.vozAtiva !== false, vozId: data.config.vozId || "" });
   }, [data && data.config && data.config.vozAtiva, data && data.config && data.config.vozId]);
+  // Quick 261209-psh (auditoria 2026-12-09, A4): com conta e permissão JÁ
+  // concedida, o token APNs é (re)registrado sozinho a cada login/boot — antes
+  // só o botão "Ativar push" registrava, e reinstalar o app ou a Apple renovar
+  // o token deixava a conta sem aparelho (o push do stop morria calado).
+  // `silent` só LÊ a permissão: nunca pergunta sem gesto do usuário. Falha aqui
+  // é silenciosa de propósito — o diagnóstico mora no Perfil → Push.
+  useEffect(() => {
+    if (!isNative || !(authUser && authUser.id)) return;
+    notify.registerPush((tk) => store.registerPushToken(tk), { silent: true })
+      .catch(() => { /* best-effort: o botão manual segue disponível */ });
+  }, [authUser && authUser.id]);
   // Toque no aviso de condição atingida → a tela do ativo, não a aba inicial.
   // Registrado UMA vez, no boot. `reservarDonoProativo` garante que, se for a
   // estreia da pessoa no conceito, a explicação venha com os números do ativo
