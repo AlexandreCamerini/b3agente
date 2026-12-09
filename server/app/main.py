@@ -5601,6 +5601,58 @@ async def post_assistente(body: dict = Body(default={}), scope: Optional[str] = 
     return r
 
 
+async def _notify_push(uid, title, body, extra=None) -> dict:
+    """Funil de envio de TODO push automático (laço, ciclos fora do laço,
+    Radar, ordens pendentes). Quick 261209-psh (A5): era uma closure do
+    startup que descartava `{sent,total,detalhes}` — sem aparelho ou com o
+    APNs recusando, o aviso de um stop executado morria calado. Agora devolve
+    o diagnóstico e, quando nada foi entregue, grava um warn no Diário, conta
+    a falha (`agent.PUSH_FAIL_TODAY`) e loga uma linha no servidor.
+
+    `extra` (260824-i45, item 1): sem isto o payload chega sem `data.t`,
+    `web/src/notify.js:382` descarta em silêncio e o toque no push abre o
+    app sem destino. Prévia do Radar chama `notify_push(uid, titulo, corpo)` SEM
+    extra (os guardiões de test_radar_daily fixam essa assinatura de 3
+    argumentos); o kind entra aqui, pelo título canônico, para o push ganhar
+    `interruption-level: passive` sem tocar a assinatura nem inventar `t`.
+
+    Divisão de trabalho com `agent._avisar` (sem contagem dupla): ESTE funil
+    grava o rastro (Diário + log) de qualquer push automático; o CONTADOR
+    `PUSH_FAIL_TODAY` é de execução do agente (qa/46) e mora em `_avisar`, que
+    recebe este mesmo dict de volta."""
+    if extra is None and title == skill_ref.PUSH_RADAR["titulo"]:
+        extra = {"kind": "radar"}
+    r = await push.send_to_user(_conn, uid, title, body, extra=extra)
+    if isinstance(r, dict) and not r.get("sent"):
+        motivo = "; ".join(r.get("detalhes") or []) or "nenhum aparelho registrado"
+        print(f"[push] NÃO entregue a {str(uid)[:8]}… ({title}): {motivo[:200]}")
+        try:
+            store.push_agent_log(_conn, [{"time": now_str(), "kind": "warn",
+                                          "text": f"Push NÃO entregue — {title}: {motivo[:240]}. "
+                                                  "O evento segue registrado aqui no Diário."}],
+                                 user_id=uid)
+        except Exception as e:  # noqa: BLE001 — rastro nunca derruba o envio
+            print(f"[push] registro no Diário falhou: {e}")
+    return r
+
+
+async def _ciclo_com_push(scope: Optional[str], origem: str) -> dict:
+    """Quick 261209-psh (A6): UM caminho para `/api/cycle`, o ciclo imediato e
+    o run-now — o mesmo funil de push do `scheduler_loop`. Antes os três
+    chamavam `run_cycle_for` sem push: o stop executado com o app aberto no
+    iPhone nunca notificava, e o laço não repete o aviso porque a posição já
+    foi vendida."""
+    res = await agent_mod.run_cycle_for(_conn, scope, candle_provider.get_quotes_exclusive, origem=origem,
+                                        snapshot_getter=_snapshot_para_trailing,  # F2
+                                        option_quotes_getter=options_provider.get_options) or {}  # v2
+    if scope and res.get("executed"):
+        try:
+            await agent_mod.push_eventos_executados(_conn, scope, res, _notify_push)
+        except Exception as e:  # noqa: BLE001 — push é best-effort; a execução já ocorreu
+            print(f"[push] funil do ciclo ({origem}) de {scope[:8]}… falhou: {e}")
+    return res
+
+
 def _disparar_ciclo_imediato(scope: Optional[str]) -> None:
     """2026-08-07: quando o usuário MEXE numa posição (compra, venda, define
     stop/alvo), o gatilho recém-armado só era avaliado no próximo tick do
@@ -5613,9 +5665,7 @@ def _disparar_ciclo_imediato(scope: Optional[str]) -> None:
 
     async def _bg():
         try:
-            await agent_mod.run_cycle_for(_conn, scope, candle_provider.get_quotes_exclusive, origem="imediato",
-                                          snapshot_getter=_snapshot_para_trailing,
-                                          option_quotes_getter=options_provider.get_options)
+            await _ciclo_com_push(scope, "imediato")
         except Exception as e:  # noqa: BLE001 — o erro já foi para o agentLog
             print(f"[agent] ciclo imediato de {scope} falhou: {e}")
 
@@ -5652,9 +5702,7 @@ async def cycle(scope: Optional[str] = Depends(current_scope)):
     # FASE 3.1: o motor de regras foi PORTADO para agent.py (roda também no
     # scheduler do servidor) — este endpoint (ciclo foreground) o reusa.
     positions = store.get(_conn, "positions", user_id=scope)
-    res = await agent_mod.run_cycle_for(_conn, scope, candle_provider.get_quotes_exclusive,
-                                        snapshot_getter=_snapshot_para_trailing,  # F2
-                                        option_quotes_getter=options_provider.get_options) or {}  # v2
+    res = await _ciclo_com_push(scope, "agendado")  # 261209-psh: origem de sempre do foreground
     out = store.public_state(_conn, user_id=scope)
     out["quotes"] = await candle_provider.get_quotes_exclusive([p["t"] for p in positions]) if positions else {}
     if res.get("mercadoFechado"):  # quick 261013-vai (D2): o portão do motor já avisou no Diário
@@ -5839,9 +5887,7 @@ async def agent_run_now(user: dict = Depends(require_user)):
 
     async def _bg():
         try:
-            await agent_mod.run_cycle_for(_conn, uid, candle_provider.get_quotes_exclusive, origem="manual",
-                                          snapshot_getter=_snapshot_para_trailing,  # F2
-                                          option_quotes_getter=options_provider.get_options)  # v2
+            await _ciclo_com_push(uid, "manual")
         except Exception as e:  # noqa: BLE001 — o erro já foi para o agentLog
             print(f"[agent] run-now de {uid} falhou: {e}")
 
@@ -5906,19 +5952,8 @@ async def _start_agent_scheduler():
         obslog.log("env", "variáveis com espaço no NOME (nunca são lidas): "
                    + ", ".join(repr(k) for k in suspeitas), level="error")
 
-    async def _notify(uid, title, body, extra=None):
-        # `extra` (260824-i45, item 1): sem isto o payload chega sem `data.t`,
-        # `web/src/notify.js:382` descarta em silêncio e o toque no push abre o
-        # app sem destino. `send_to_user` já sabia tratar `extra`/`None`.
-        # Prévia do Radar chama `notify_push(uid, titulo, corpo)` SEM extra (os
-        # guardiões de test_radar_daily fixam essa assinatura de 3 argumentos).
-        # O kind entra aqui, pelo título canônico, para o push ganhar
-        # `interruption-level: passive` sem tocar a assinatura nem inventar `t`.
-        if extra is None and title == skill_ref.PUSH_RADAR["titulo"]:
-            extra = {"kind": "radar"}
-        await push.send_to_user(_conn, uid, title, body, extra=extra)
     asyncio.get_event_loop().create_task(
-        agent_mod.scheduler_loop(_conn, candle_provider.get_quotes_exclusive, notify_push=_notify,
+        agent_mod.scheduler_loop(_conn, candle_provider.get_quotes_exclusive, notify_push=_notify_push,
                                  radar_fetch=candle_provider.get_history,  # FASE 4 (1.3)
                                  snapshot_getter=_snapshot_para_trailing,  # F2
                                  intraday_fetch=_intraday_fetch,  # ADR-001 item 7

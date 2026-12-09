@@ -361,11 +361,18 @@ async def send_to_user(conn, user_id: str, title: str, body: str,
     para um simulador. `client` permite reusar UM cliente HTTP no fan-out do
     laço, em vez de abrir uma conexão nova por usuário.
     """
+    # Quick 261209-psh (A5): os dois retornos antecipados também entram no
+    # histórico. Antes voltavam ANTES de `_registrar_envio`, e o widget de push
+    # dizia "nenhum envio" quando na verdade um aviso do Operador morreu aqui.
     if not is_configured():
-        return {"sent": 0, "total": 0, "detalhes": ["APNs não configurado no servidor (variáveis do Railway ausentes)"]}
+        detalhes = ["APNs não configurado no servidor (variáveis do Railway ausentes)"]
+        _registrar_envio(conn, user_id, title, body, 0, 0, detalhes)
+        return {"sent": 0, "total": 0, "detalhes": detalhes}
     toks = tokens_for(conn, user_id)
     if not toks:
-        return {"sent": 0, "total": 0, "detalhes": []}
+        detalhes = ["nenhum aparelho registrado nesta conta (abra o app no iPhone com o push permitido)"]
+        _registrar_envio(conn, user_id, title, body, 0, 0, detalhes)
+        return {"sent": 0, "total": 0, "detalhes": detalhes}
     import httpx
     extra = extra or {}
     # `thread-id` = ticker quando o push tem destino único: 3 avisos do mesmo
