@@ -445,6 +445,14 @@ def test_spot_primario_yahoo_preserva_comportamento(monkeypatch):
 # ---------------------------------------------------------------------------
 # Fonte EXCLUSIVA do ciclo do agente (decisão do Alex, 11/08) — sem failover
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _backup_do_agente_no_default_de_producao(monkeypatch):
+    """261209-cot: `conftest.py` desliga o backup Yahoo do agente para a
+    suíte não ir à rede; aqui ele volta ao default de produção (variável
+    ausente = ligado), porque é este arquivo que testa o backup."""
+    monkeypatch.delenv("B3_AGENT_FALLBACK_YAHOO", raising=False)
+
+
 def test_agent_quote_source_default_brapi_e_valida(monkeypatch):
     monkeypatch.delenv("B3_AGENT_QUOTE_SOURCE", raising=False)
     assert cp.agent_quote_source() == "brapi"
