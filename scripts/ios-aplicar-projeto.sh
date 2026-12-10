@@ -96,7 +96,7 @@ sub ajusta {
   $blk =~ s/(buildSettings = \{\n)(?:\t\t\t\t[^\n]*\n)*?(\t\t\t\};)/$1$body$2/;
   return $blk;
 }
-$c =~ s{(\t\t[0-9A-F]{24} /\* \w+ \*/ = \{\n\t\t\tisa = XCBuildConfiguration;\n.*?\n\t\t\};\n)}{ajusta($1)}gse;
+$c =~ s{(\t\t[0-9A-F]{24} /\* [^*\n]+ \*/ = \{\n\t\t\tisa = XCBuildConfiguration;\n.*?\n\t\t\};\n)}{ajusta($1)}gse;
 die "nenhuma config do target App encontrada\n" if $nconf == 0;
 
 # PrivacyInfo

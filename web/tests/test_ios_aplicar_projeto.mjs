@@ -82,6 +82,22 @@ try {
     assert.ok(rd(pbxOf(d)).equals(pbx1), 'T5 pbxproj');
     assert.ok(rd(plistOf(d)).equals(pl1), 'T5 plist');
   }
+  // T5b (2026-12-10): Xcode recente grava o comentario longo
+  // `/* Debug configuration for PBXNativeTarget "App" */`; a regex antiga
+  // (`/\* \w+ \*/`) nao casava e o script morria com "nenhuma config do target App".
+  {
+    const d = novo();
+    const f = pbxOf(d);
+    const s = fs.readFileSync(f, 'utf8').replace(
+      /(\t\t[0-9A-F]{24} \/\* )(\w+)( \*\/ = \{\n\t\t\tisa = XCBuildConfiguration;\n(?:(?!\n\t\t\};)[\s\S])*?INFOPLIST_FILE = App\/Info\.plist;)/g,
+      '$1$2 configuration for PBXNativeTarget "App"$3');
+    assert.ok(s.includes('configuration for PBXNativeTarget "App" */'), 'T5b fixture reescrita');
+    fs.writeFileSync(f, s);
+    const r = aplicar(d);
+    assert.equal(r.status, 0, 'T5b comentario longo: ' + r.stdout + r.stderr);
+    const p = fs.readFileSync(f, 'utf8');
+    assert.equal(count(p, `\t\t\t\tCURRENT_PROJECT_VERSION = ${V.CURRENT_PROJECT_VERSION};\n`), 2, 'T5b build');
+  }
   // T6 sem PBXNativeTarget
   {
     const d = novo();
