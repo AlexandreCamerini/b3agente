@@ -5,7 +5,8 @@ recusa por plano DEBITA cota — então o controle é local e ANTES da chamada.
 Política decidida no ADR-008:
 
   • teto diário = B3_BRAPI_COTA_MES ÷ 21 pregões (~700 com a cota padrão);
-  • fatias: spot ~57%, delta diário ~21%, fundamentos ~4%, reserva o resto;
+  • fatias: spot ~57%, delta diário ~21%, fundamentos ~4%, agente ~11%
+    (261209-cot), reserva o resto;
   • fatia estourada consome da reserva; reserva esgotada = fatia bloqueada;
   • SOFT STOP a 80% da fatia (`degradado()` → quem chama alonga TTL);
   • HARD STOP a 100% do teto do dia (brapi silencia até o próximo pregão);
@@ -42,7 +43,16 @@ BRAPI_BUDGET_LOCK = threading.RLock()
 
 BRT = timezone(timedelta(hours=-3))
 PREGOES_MES = 21
-_FRACOES = {"spot": 400 / 700, "delta": 150 / 700, "fund": 30 / 700}
+# 261209-cot (auditoria A1, 2026-12-09): `agente` é a fatia do CICLO DO
+# OPERADOR (stop/alvo/pendentes/snapshot) — tirada da reserva (123 → 42 com a
+# cota padrão), sem mexer no teto do dia nem no mensal. Antes o agente debitava
+# `spot`, a mesma fatia das telas: em produção ela esgotava às 15:15 BRT e o
+# ciclo ficava sem cotação até o fechamento. As telas nunca debitam `agente`;
+# fatia cheia ainda pode consumir a reserva, como qualquer outra. A fatia não
+# cobre sozinha um pregão inteiro (13 tickers × ciclo de 15 min ≈ 364/dia, o
+# cache compartilhado absorve parte) — a garantia de cotação até o fechamento
+# é o fallback Yahoo em `candle_provider.get_quotes_exclusive`.
+_FRACOES = {"spot": 400 / 700, "delta": 150 / 700, "fund": 30 / 700, "agente": 80 / 700}
 _SOFT = 0.8
 
 

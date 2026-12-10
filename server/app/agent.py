@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from . import db, setups, skill_ref, store
+from . import db, obslog, setups, skill_ref, store
 
 INTERVAL_S_DEFAULT = 300
 BRT = timezone(timedelta(hours=-3))
@@ -83,6 +83,59 @@ def _registrar_push_falho() -> None:
         PUSH_FAIL_TODAY["date"] = hoje
         PUSH_FAIL_TODAY["falhas"] = 0
     PUSH_FAIL_TODAY["falhas"] += 1
+
+
+def _contar_entrega(resultado) -> None:
+    """Quick 261209-psh (A5): falha de ENTREGA também conta, não só exceção.
+    `send_to_user` nunca levanta nos casos que importam (sem APNs, sem
+    aparelho, token rejeitado) — devolve `sent=0`. `None` (os espiões dos
+    testes e qualquer `notify_push` que não devolve diagnóstico) é resultado
+    desconhecido: não conta."""
+    if isinstance(resultado, dict) and not resultado.get("sent"):
+        _registrar_push_falho()
+
+
+async def _avisar(notify_push, uid, titulo, corpo, extra) -> None:
+    """Um envio do funil, best-effort: exceção e entrega zero contam falha."""
+    try:
+        _contar_entrega(await notify_push(uid, titulo, corpo, extra=extra))
+    except Exception:  # noqa: BLE001 — push é best-effort
+        _registrar_push_falho()
+
+
+async def push_eventos_executados(conn, uid, res, notify_push) -> int:
+    """Funil ÚNICO de push das execuções de um ciclo (quick 261209-psh, A6).
+
+    Antes este bloco morava inline no `scheduler_loop`, e `/api/cycle`, o ciclo
+    imediato e o run-now chamavam `run_cycle_for` sem push: um stop executado
+    por eles nunca notificava, e o laço não repete porque a posição já foi
+    vendida. Agora os quatro caminhos passam por aqui.
+
+    260824-i45 (itens 1 e 2): itera sobre os EVENTOS, preservando o filtro
+    `kind == "buy"` (execução). O modo vem do próprio retorno do ciclo.
+    260824-kc2: gate por CLASSE antes do envio — o evento já foi persistido por
+    `run_cycle_for`, desligar a classe silencia a interrupção, nunca o rastro.
+    Classe silenciada não é falha. Devolve quantos envios foram tentados."""
+    if not uid or notify_push is None or not (res or {}).get("executed"):
+        return 0
+    from . import push  # import local: sem ciclo de import
+    _modo = "operador" if res.get("appMode") == "operador" else "educacional"
+    _prefs = push.prefs_for(conn, uid)
+    n = 0
+    for e in res.get("events") or []:
+        if e.get("kind") != "buy":
+            continue
+        _classe = push.classe_do_evento(e.get("tag"))
+        if _classe and not (_prefs or {}).get(_classe, True):
+            continue
+        _tk = str(e.get("t") or "")
+        _extra = {"kind": "operador"}
+        if _TICKER_PUSH_RE.match(_tk):
+            _extra["t"] = _tk
+        await _avisar(notify_push, uid, skill_ref.push_titulo(_modo, e.get("tag"), _tk),
+                      skill_ref.push_corpo(_modo, e.get("tag"), e, e["text"]), _extra)
+        n += 1
+    return n
 
 
 # ADR-012 (Fase 4): campos hoje só em memória, capturados 1x/dia pro portal
@@ -1134,6 +1187,81 @@ def _avisar_plano_invalido(conn, scope, ticker: str, texto: str) -> list:
     return _aviso_diario(conn, scope, "avisoPlanoInvalido", "invalido:" + ticker, ticker, texto)
 
 
+# ---------------------------------------------------------------------------
+# 261209-cot — auditoria de disparo de ordens (2026-12-09), A1/A2
+# ---------------------------------------------------------------------------
+# Antes: posição sem preço era `continue` mudo; o Diário dizia "provável
+# rate-limit do provedor" (palpite) e o servidor não registrava nada. Em
+# produção a brapi negava por orçamento desde as 15:15 BRT e ninguém sabia.
+# Agora o motivo é o que a fonte DISSE (marcador de
+# `candle_provider.get_quotes_exclusive`: `motivo`/`motivoBrapi`/`error`).
+def _motivo_sem_cotacao(q) -> str:
+    """Frase do motivo REAL de um ticker sem preço. Nunca palpite."""
+    if not isinstance(q, dict) or not q:
+        return "a fonte não devolveu este ticker"
+    if q.get("error"):
+        return str(q["error"])[:200]
+    from .candle_provider import MOTIVOS_SEM_COTACAO  # import local: sem ciclo
+    m = q.get("motivo") or q.get("motivoBrapi")
+    return MOTIVOS_SEM_COTACAO.get(m, "a fonte não devolveu preço")
+
+
+def _fontes_do_ciclo(positions, quotes_data) -> tuple:
+    """({fonte: n}, [(ticker, motivoBrapi)] servidos pelo backup)."""
+    fontes, backup = {}, []
+    for p in positions or []:
+        q = quotes_data.get(p.get("t")) or {}
+        if q.get("price") is None:
+            continue
+        src = str(q.get("source") or "desconhecida")
+        fontes[src] = fontes.get(src, 0) + 1
+        if q.get("fallback"):
+            backup.append((p.get("t"), q.get("motivoBrapi")))
+    return fontes, backup
+
+
+PUSH_SEM_COTACAO_KV = "pushSemCotacao"
+
+
+async def _push_sem_cotacao(conn, uid, r: dict, push_mod) -> None:
+    """A2: push "sem cotação — stop/alvo não avaliados", no máximo 1x por
+    usuário por dia (kv persistido: sobrevive a deploy), só pelo laço
+    agendado (as rotas de ciclo são da sessão fix-push-sync), respeitando a
+    classe `protecao` do usuário. O resultado de `send_to_user` vai para o
+    obslog — `sent=0` não pode virar silêncio (achado A5)."""
+    tickers = list(r.get("semCotacao") or [])
+    if not tickers:
+        return
+    hoje = _today()
+    try:
+        if not (push_mod.prefs_for(conn, uid) or {}).get("protecao", True):
+            return
+        est = db.kv_get(conn, PUSH_SEM_COTACAO_KV, None, user_id=uid)
+        if isinstance(est, dict) and est.get("data") == hoje:
+            return
+        db.kv_set(conn, PUSH_SEM_COTACAO_KV, {"data": hoje, "tickers": tickers[:10]}, user_id=uid)
+    except Exception as e:  # noqa: BLE001 — sem dedupe confiável, não arrisca spam
+        obslog.log("agent", f"push sem cotação: dedupe falhou ({type(e).__name__})", level="warn",
+                   uid=str(uid)[:8])
+        return
+    lista = ", ".join(tickers[:4]) + (f" e mais {len(tickers) - 4}" if len(tickers) > 4 else "")
+    titulo = "Sem cotação — stop/alvo não avaliados"
+    corpo = (f"{lista}: sem cotação agora, então stop/alvo não foram avaliados (simulação). "
+             f"O Operador tenta de novo a cada passada; o motivo está no Diário.")
+    try:
+        res = await push_mod.send_to_user(conn, uid, titulo, corpo, extra={"kind": "operador"})
+    except Exception as e:  # noqa: BLE001 — push é best-effort, mas não mudo
+        _registrar_push_falho()
+        obslog.log("push", f"sem cotação: envio falhou ({type(e).__name__})", level="warn",
+                   uid=str(uid)[:8])
+        return
+    res = res if isinstance(res, dict) else {}
+    enviados = int(res.get("sent") or 0)
+    obslog.log("push", f"sem cotação: sent={enviados}/{res.get('total')}",
+               level="info" if enviados else "warn", uid=str(uid)[:8],
+               detalhes="; ".join(str(d) for d in (res.get("detalhes") or []))[:200])
+
+
 async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, snapshot_getter=None,
                            option_quotes_getter=None) -> dict:
     positions = store.get(conn, "positions", user_id=scope) or []
@@ -1148,6 +1276,12 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
     _modo_txt = "operador" if app_mode == "operador" else "educacional"
     quotes_data = await quotes_getter([p["t"] for p in positions]) if positions else {}
     sem_cotacao = [p["t"] for p in positions if (quotes_data.get(p["t"]) or {}).get("price") is None]
+    # 261209-cot (A2/A3): motivo real de cada ticker sem preço e contagem por
+    # fonte — viajam no retorno para o laço logar o tick e decidir o push.
+    motivos_sem = {t: _motivo_sem_cotacao(quotes_data.get(t)) for t in sem_cotacao}
+    fontes, backup = _fontes_do_ciclo(positions, quotes_data)
+    diag = {"posicoes": len(positions), "semCotacao": sem_cotacao,
+            "motivosSemCotacao": motivos_sem, "fontes": fontes}
     events, executed = [], 0
 
     # PORTÃO DE PREGÃO (quick 261013-vai, D1/D2; achado W4 da 261013-u7w):
@@ -1168,7 +1302,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             store.push_events(conn, eventos, user_id=scope)
             if scope:
                 store.push_agent_log(conn, eventos, user_id=scope)
-        return {"events": eventos, "executed": executed, "appMode": app_mode, "mercadoFechado": True}
+        return {"events": eventos, "executed": executed, "appMode": app_mode, "mercadoFechado": True, **diag}
 
     # F2/F3: insumo técnico (ATR) do trailing dinâmico E do alvo dinâmico — os
     # dois reusam o mesmo contexto. Só busca quando algum dos dois PRECISA; no
@@ -1191,189 +1325,207 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                                "text": f"Contexto técnico de {p['t']}: indisponível ({e}). "
                                        f"Usando os defaults neste ciclo."})
     for pos in list(positions):
-        q = quotes_data.get(pos["t"]) or {}
-        price = q.get("price")
-        if price is None:
-            continue
-        # Fase 50 D-13 (T-50-17) + review WR-02: avalia cada marco SEPARADAMENTE.
-        # O marco inválido (alvo ≤ PM, alvo ≤ stop…) nunca dispara venda; o
-        # válido segue protegendo (um stop positivo vende no rompimento mesmo
-        # com alvo inválido). Aviso 1x/dia. Gestão/trailing só ajustam stop
-        # quando o par está íntegro (set_position recusaria o par inválido).
-        pos_ef, motivo_inv, plano_ok = _pos_efetiva(pos)
-        if motivo_inv:
-            events.extend(_avisar_plano_invalido(
-                conn, scope, pos["t"],
-                skill_ref.marcos_plano_txt(_modo_txt, "plano_invalido_diario", ticker=pos["t"], motivo=motivo_inv)))
-        # Stop sobe conforme o preço avança; nunca desce. Duas fontes, mesma
-        # monotonicidade (a comparação ÚNICA abaixo): a regra global opcional
-        # `trailing` (F2: percentual | atr | estrutura) e a gestão padrão da
-        # Fase 50 D-14 (breakeven a 1R + 2×ATR). Vale o MAIOR nível — ligar a
-        # regra global nunca enfraquece a gestão, nem o contrário.
-        gestao_on = plano_ok and _gestao_ligada(pos)
-        # Review WR-03: posição legada sem `stopInicial` — ancora o 1R na PRIMEIRA
-        # avaliação da gestão (stop ainda abaixo do PM), antes de o trailing
-        # subir o stop e encolher o R a cada ajuste.
-        if gestao_on and not isinstance(pos.get("stopInicial"), (int, float)) \
-                and float(pos["stop"]) < float(pos["avg"]):
-            try:
-                store.set_position(conn, pos["t"], stop_inicial=pos["stop"], user_id=scope)
-                pos = {**pos, "stopInicial": float(pos["stop"])}
-            except Exception:  # noqa: BLE001 — âncora é best-effort
-                pass
-        trail_on = plano_ok and par["rules"]["trailing"] and pos.get("stop") is not None
-        if gestao_on or trail_on:
-            ctx_p = ctxs.get(pos["t"])
-            cands = []
-            if gestao_on:
-                n_g, chave_g = nivel_gestao(pos, price, ctx_p)
-                if n_g is not None:
-                    cands.append((n_g, "gestao", chave_g))
-            if trail_on:
-                n_t, crit_t = nivel_trailing(par["trailingMode"], price, par, ctx_p)
-                if n_t is not None:
-                    cands.append((n_t, "trail", crit_t))
-            novo, origem_n, info_n = max(cands, key=lambda c: c[0]) if cands else (None, None, None)
-            if novo is not None and novo > pos["stop"] and novo < price:
+        # M9 (auditoria 2026-12-09): try POR POSIÇÃO. Antes, um dado
+        # corrompido numa posição (ex.: `qty` string) levantava e derrubava o
+        # ciclo inteiro do usuário — o stop das OUTRAS posições não era
+        # avaliado. O `continue` de cada ramo abaixo segue valendo.
+        try:
+            q = quotes_data.get(pos["t"]) or {}
+            price = q.get("price")
+            if price is None:
+                continue
+            # Fase 50 D-13 (T-50-17) + review WR-02: avalia cada marco SEPARADAMENTE.
+            # O marco inválido (alvo ≤ PM, alvo ≤ stop…) nunca dispara venda; o
+            # válido segue protegendo (um stop positivo vende no rompimento mesmo
+            # com alvo inválido). Aviso 1x/dia. Gestão/trailing só ajustam stop
+            # quando o par está íntegro (set_position recusaria o par inválido).
+            pos_ef, motivo_inv, plano_ok = _pos_efetiva(pos)
+            if motivo_inv:
+                events.extend(_avisar_plano_invalido(
+                    conn, scope, pos["t"],
+                    skill_ref.marcos_plano_txt(_modo_txt, "plano_invalido_diario", ticker=pos["t"], motivo=motivo_inv)))
+            # Stop sobe conforme o preço avança; nunca desce. Duas fontes, mesma
+            # monotonicidade (a comparação ÚNICA abaixo): a regra global opcional
+            # `trailing` (F2: percentual | atr | estrutura) e a gestão padrão da
+            # Fase 50 D-14 (breakeven a 1R + 2×ATR). Vale o MAIOR nível — ligar a
+            # regra global nunca enfraquece a gestão, nem o contrário.
+            gestao_on = plano_ok and _gestao_ligada(pos)
+            # Review WR-03: posição legada sem `stopInicial` — ancora o 1R na PRIMEIRA
+            # avaliação da gestão (stop ainda abaixo do PM), antes de o trailing
+            # subir o stop e encolher o R a cada ajuste.
+            if gestao_on and not isinstance(pos.get("stopInicial"), (int, float)) \
+                    and float(pos["stop"]) < float(pos["avg"]):
                 try:
-                    # preco_ref=None: só estrutura (stop<alvo, alvo>PM). O alvo
-                    # pode já estar ≤ preço neste mesmo tick (alvo batido) e a
-                    # checagem contra a cotação recusaria subir o stop; stop<preço
-                    # é garantido acima (`novo < price`).
-                    store.set_position(conn, pos["t"], stop=novo, alvo=None, has_stop=True, has_alvo=False,
-                                       user_id=scope)
-                except ValueError as e:
-                    # Review IN-04: 1x por posição/dia (o ciclo roda a cada poucos minutos).
-                    events.extend(_aviso_diario(conn, scope, "avisoStopNaoAjustado", "stop:" + pos["t"], pos["t"],
-                                                f"Stop de {pos['t']} não ajustado: {e}"))
-                else:
-                    if origem_n == "gestao":
-                        texto_g = skill_ref.marcos_plano_txt(
-                            _modo_txt, info_n, ticker=pos["t"], stop=skill_ref.num_br(novo),
-                            atr=skill_ref.num_br((ctx_p or {}).get("atr") or 0))
+                    store.set_position(conn, pos["t"], stop_inicial=pos["stop"], user_id=scope)
+                    pos = {**pos, "stopInicial": float(pos["stop"])}
+                except Exception:  # noqa: BLE001 — âncora é best-effort
+                    pass
+            trail_on = plano_ok and par["rules"]["trailing"] and pos.get("stop") is not None
+            if gestao_on or trail_on:
+                ctx_p = ctxs.get(pos["t"])
+                cands = []
+                if gestao_on:
+                    n_g, chave_g = nivel_gestao(pos, price, ctx_p)
+                    if n_g is not None:
+                        cands.append((n_g, "gestao", chave_g))
+                if trail_on:
+                    n_t, crit_t = nivel_trailing(par["trailingMode"], price, par, ctx_p)
+                    if n_t is not None:
+                        cands.append((n_t, "trail", crit_t))
+                novo, origem_n, info_n = max(cands, key=lambda c: c[0]) if cands else (None, None, None)
+                if novo is not None and novo > pos["stop"] and novo < price:
+                    try:
+                        # preco_ref=None: só estrutura (stop<alvo, alvo>PM). O alvo
+                        # pode já estar ≤ preço neste mesmo tick (alvo batido) e a
+                        # checagem contra a cotação recusaria subir o stop; stop<preço
+                        # é garantido acima (`novo < price`).
+                        store.set_position(conn, pos["t"], stop=novo, alvo=None, has_stop=True, has_alvo=False,
+                                           user_id=scope)
+                    except ValueError as e:
+                        # Review IN-04: 1x por posição/dia (o ciclo roda a cada poucos minutos).
+                        events.extend(_aviso_diario(conn, scope, "avisoStopNaoAjustado", "stop:" + pos["t"], pos["t"],
+                                                    f"Stop de {pos['t']} não ajustado: {e}"))
                     else:
-                        texto_g = f"Trailing: stop de {pos['t']} ajustado para R$ {skill_ref.num_br(novo)} ({info_n})."
-                    # `marcoMotor` (Fase 51): campo ESTRUTURADO para a família 2 do card "Seu dia na bolsa" — o card nunca lê `text`. Sem `t` nem `tag` de propósito: `t` mudaria o roteamento do toque do push e `tag` a classe do evento (`classe_do_evento` segue recebendo None para este evento, como antes).
-                    events.append({"time": _now_str(), "kind": "info", "text": texto_g,
-                                   "marcoMotor": {"tipo": "breakeven" if info_n == "gestao_breakeven" else "stop_subiu",
-                                                  "ticker": pos["t"], "stop": novo, "motivo": info_n}})
-                    pos = {**pos, "stop": novo}
-                    pos_ef = {**pos_ef, "stop": novo}
-        breach_stop, hit_alvo = _gatilho_saida(par, pos_ef, price)
-        # F3: alvo batido, sem stop rompido — antes de fechar, tenta ESTENDER.
-        # Só quando o Alex ligou (`alvoDinamico`); senão o comportamento de
-        # sempre (fecha no alvo) continua intacto.
-        if hit_alvo and not breach_stop and par["alvoDinamico"]:
-            novo_alvo, criterio = avaliar_alvo_dinamico(price, pos, ctxs.get(pos["t"]))
-            if novo_alvo is not None:
-                usadas = int(pos.get("alvoExtensoes") or 0) + 1
-                try:
-                    store.set_position(conn, pos["t"], alvo=novo_alvo, has_alvo=True,
-                                        alvo_extensoes=usadas, user_id=scope, preco_ref=price)
-                except ValueError as e:
-                    events.append({"time": _now_str(), "kind": "warn",
-                                   "text": f"Alvo de {pos['t']} não estendido: {e}"})
+                        if origem_n == "gestao":
+                            texto_g = skill_ref.marcos_plano_txt(
+                                _modo_txt, info_n, ticker=pos["t"], stop=skill_ref.num_br(novo),
+                                atr=skill_ref.num_br((ctx_p or {}).get("atr") or 0))
+                        else:
+                            texto_g = f"Trailing: stop de {pos['t']} ajustado para R$ {skill_ref.num_br(novo)} ({info_n})."
+                        # `marcoMotor` (Fase 51): campo ESTRUTURADO para a família 2 do card "Seu dia na bolsa" — o card nunca lê `text`. Sem `t` nem `tag` de propósito: `t` mudaria o roteamento do toque do push e `tag` a classe do evento (`classe_do_evento` segue recebendo None para este evento, como antes).
+                        events.append({"time": _now_str(), "kind": "info", "text": texto_g,
+                                       "marcoMotor": {"tipo": "breakeven" if info_n == "gestao_breakeven" else "stop_subiu",
+                                                      "ticker": pos["t"], "stop": novo, "motivo": info_n}})
+                        pos = {**pos, "stop": novo}
+                        pos_ef = {**pos_ef, "stop": novo}
+            breach_stop, hit_alvo = _gatilho_saida(par, pos_ef, price)
+            # F3: alvo batido, sem stop rompido — antes de fechar, tenta ESTENDER.
+            # Só quando o Alex ligou (`alvoDinamico`); senão o comportamento de
+            # sempre (fecha no alvo) continua intacto.
+            if hit_alvo and not breach_stop and par["alvoDinamico"]:
+                novo_alvo, criterio = avaliar_alvo_dinamico(price, pos, ctxs.get(pos["t"]))
+                if novo_alvo is not None:
+                    usadas = int(pos.get("alvoExtensoes") or 0) + 1
+                    try:
+                        store.set_position(conn, pos["t"], alvo=novo_alvo, has_alvo=True,
+                                            alvo_extensoes=usadas, user_id=scope, preco_ref=price)
+                    except ValueError as e:
+                        events.append({"time": _now_str(), "kind": "warn",
+                                       "text": f"Alvo de {pos['t']} não estendido: {e}"})
+                    else:
+                        events.append({"time": _now_str(), "kind": "info",
+                                       "text": f"Alvo dinâmico: {pos['t']} {criterio}."})
+                        pos = {**pos, "alvo": novo_alvo, "alvoExtensoes": usadas}
+                        hit_alvo = False
+            if not (breach_stop or hit_alvo):
+                continue
+            motivo = "stop atingido" if breach_stop else "alvo atingido"
+            valor_op = price * (pos.get("qty") or 0)
+            if par["mode"] != "executar":
+                events.append({"time": _now_str(), "kind": "warn",
+                               "text": f"Sinal do agente: {pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}). Modo 'apenas sinalizar' — nenhuma operação feita."})
+                continue
+            # quick 261021-spd: posição 100% travada como lastro de CALL coberta
+            # não tem o que vender. Antes o ciclo chamava `store.sell` a cada tick,
+            # o motor gravava uma rejeição nova no histórico (a poda por
+            # CAP_REJEICOES descartava rejeições legítimas) e o Diário ganhava um
+            # warn novo. Pré-checa pela fonte única `store.qty_livre`, avisa 1x
+            # por posição/dia e segue o laço — sem rejeição, sem consumir teto.
+            livre = store.qty_livre(pos)
+            if livre <= 0:
+                events.extend(_avisar_lastro_travado(
+                    conn, scope, pos["t"],
+                    f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda foi feita porque "
+                    f"{pos.get('qtyTravada')} ação(ões) estão travadas como lastro de uma CALL "
+                    f"coberta aberta — recompre a call para liberar. Nada foi debitado do teto "
+                    f"diário de operações. Este aviso aparece uma vez por dia."))
+                continue
+            if _ops_today(ag) + executed >= par["maxOpsDia"]:
+                events.append({"time": _now_str(), "kind": "warn",
+                               "text": f"Teto diário de operações atingido ({par['maxOpsDia']}). {pos['t']} com {motivo} ficou registrado, sem execução."})
+                continue
+            if par["maxValorOp"] > 0 and valor_op > par["maxValorOp"]:
+                events.append({"time": _now_str(), "kind": "warn",
+                               "text": f"Teto por operação (R$ {skill_ref.num_br(par['maxValorOp'])}) excedido em {pos['t']} (R$ {skill_ref.num_br(valor_op)}). Registrado, sem execução."})
+                continue
+            # 260824-i45 (item 3): o `pnl` vem do RETORNO de `store.sell`
+            # (`store.py:650`), o motor determinístico — recompor
+            # `(price - avg) * qty` aqui violaria o princípio 5 do CLAUDE.md
+            # (número de carteira só sai do motor). Este call site vende sempre
+            # TOTAL (sem `qty=`), então o valor é realizado, em R$ e com o sinal
+            # certo. `pnl is None` (posição sumiu entre a leitura e a venda)
+            # mantém o texto de antes — sem inventar resultado.
+            pnl = store.sell(conn, pos["t"], price, user_id=scope, motivo="stop" if breach_stop else "alvo",
+                             origem="automatico")  # ADR-012 (Fase 3) / ADR15-04
+            # (quick 261021-spd: o caso de lastro agora é barrado ANTES, acima; o
+            # ramo abaixo cobre a corrida "posição sumiu" e segue defensivo para o
+            # lastro.)
+            # A-08 (auditoria 2026-09-10): `pnl is None` significa que o motor NÃO
+            # vendeu nada (`store.py:709` posição já sumiu — outro caminho vendeu
+            # entre a leitura e esta chamada; ou `:712` lastro travado de CALL
+            # coberta, que já registra rejeição). Antes, só o TEXTO do resultado
+            # era condicional: `executed`, `_bump_ops` e o evento `kind:"buy"`
+            # rodavam do mesmo jeito. Consequência medida: o Diário registrava uma
+            # venda que não houve, o funil de push disparava "Proteção simulada: X
+            # vendido" (o filtro do push é exatamente `kind == "buy"`), e o teto
+            # diário de operações era consumido por operação inexistente. Nenhum
+            # número de carteira era afetado — o motor é a fonte única e ele não
+            # mexeu em nada; o defeito é afirmar ao usuário algo falso
+            # (princípio 9: estado correto, nunca inventado).
+            #
+            # ORDER_LOCK não é a correção: o ciclo teria de segurar a trava
+            # atravessando espera de rede (o `await` das cotações), o que o
+            # repositório proíbe. A venda perdida é legítima — quem vendeu primeiro
+            # vendeu; o que o ciclo tem de fazer é não mentir sobre isso.
+            if pnl is None:
+                # Evento, não silêncio (princípio 9) — mas `kind:"warn"`, que o
+                # funil de push ignora, e SEM `tag` de execução: não houve
+                # operação, então não existe classe de push a notificar. O estado
+                # real é distinguido relendo a posição pelo motor, nunca inferido.
+                _ainda = next((p for p in (store.get(conn, "positions", user_id=scope) or [])
+                               if p.get("t") == pos["t"]), None)
+                if _ainda is None:
+                    _motivo_nao = "a posição já não estava na carteira (fechada por outro caminho)"
                 else:
-                    events.append({"time": _now_str(), "kind": "info",
-                                   "text": f"Alvo dinâmico: {pos['t']} {criterio}."})
-                    pos = {**pos, "alvo": novo_alvo, "alvoExtensoes": usadas}
-                    hit_alvo = False
-        if not (breach_stop or hit_alvo):
-            continue
-        motivo = "stop atingido" if breach_stop else "alvo atingido"
-        valor_op = price * (pos.get("qty") or 0)
-        if par["mode"] != "executar":
-            events.append({"time": _now_str(), "kind": "warn",
-                           "text": f"Sinal do agente: {pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}). Modo 'apenas sinalizar' — nenhuma operação feita."})
-            continue
-        # quick 261021-spd: posição 100% travada como lastro de CALL coberta
-        # não tem o que vender. Antes o ciclo chamava `store.sell` a cada tick,
-        # o motor gravava uma rejeição nova no histórico (a poda por
-        # CAP_REJEICOES descartava rejeições legítimas) e o Diário ganhava um
-        # warn novo. Pré-checa pela fonte única `store.qty_livre`, avisa 1x
-        # por posição/dia e segue o laço — sem rejeição, sem consumir teto.
-        livre = store.qty_livre(pos)
-        if livre <= 0:
-            events.extend(_avisar_lastro_travado(
-                conn, scope, pos["t"],
-                f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda foi feita porque "
-                f"{pos.get('qtyTravada')} ação(ões) estão travadas como lastro de uma CALL "
-                f"coberta aberta — recompre a call para liberar. Nada foi debitado do teto "
-                f"diário de operações. Este aviso aparece uma vez por dia."))
-            continue
-        if _ops_today(ag) + executed >= par["maxOpsDia"]:
-            events.append({"time": _now_str(), "kind": "warn",
-                           "text": f"Teto diário de operações atingido ({par['maxOpsDia']}). {pos['t']} com {motivo} ficou registrado, sem execução."})
-            continue
-        if par["maxValorOp"] > 0 and valor_op > par["maxValorOp"]:
-            events.append({"time": _now_str(), "kind": "warn",
-                           "text": f"Teto por operação (R$ {skill_ref.num_br(par['maxValorOp'])}) excedido em {pos['t']} (R$ {skill_ref.num_br(valor_op)}). Registrado, sem execução."})
-            continue
-        # 260824-i45 (item 3): o `pnl` vem do RETORNO de `store.sell`
-        # (`store.py:650`), o motor determinístico — recompor
-        # `(price - avg) * qty` aqui violaria o princípio 5 do CLAUDE.md
-        # (número de carteira só sai do motor). Este call site vende sempre
-        # TOTAL (sem `qty=`), então o valor é realizado, em R$ e com o sinal
-        # certo. `pnl is None` (posição sumiu entre a leitura e a venda)
-        # mantém o texto de antes — sem inventar resultado.
-        pnl = store.sell(conn, pos["t"], price, user_id=scope, motivo="stop" if breach_stop else "alvo",
-                         origem="automatico")  # ADR-012 (Fase 3) / ADR15-04
-        # (quick 261021-spd: o caso de lastro agora é barrado ANTES, acima; o
-        # ramo abaixo cobre a corrida "posição sumiu" e segue defensivo para o
-        # lastro.)
-        # A-08 (auditoria 2026-09-10): `pnl is None` significa que o motor NÃO
-        # vendeu nada (`store.py:709` posição já sumiu — outro caminho vendeu
-        # entre a leitura e esta chamada; ou `:712` lastro travado de CALL
-        # coberta, que já registra rejeição). Antes, só o TEXTO do resultado
-        # era condicional: `executed`, `_bump_ops` e o evento `kind:"buy"`
-        # rodavam do mesmo jeito. Consequência medida: o Diário registrava uma
-        # venda que não houve, o funil de push disparava "Proteção simulada: X
-        # vendido" (o filtro do push é exatamente `kind == "buy"`), e o teto
-        # diário de operações era consumido por operação inexistente. Nenhum
-        # número de carteira era afetado — o motor é a fonte única e ele não
-        # mexeu em nada; o defeito é afirmar ao usuário algo falso
-        # (princípio 9: estado correto, nunca inventado).
-        #
-        # ORDER_LOCK não é a correção: o ciclo teria de segurar a trava
-        # atravessando espera de rede (o `await` das cotações), o que o
-        # repositório proíbe. A venda perdida é legítima — quem vendeu primeiro
-        # vendeu; o que o ciclo tem de fazer é não mentir sobre isso.
-        if pnl is None:
-            # Evento, não silêncio (princípio 9) — mas `kind:"warn"`, que o
-            # funil de push ignora, e SEM `tag` de execução: não houve
-            # operação, então não existe classe de push a notificar. O estado
-            # real é distinguido relendo a posição pelo motor, nunca inferido.
-            _ainda = next((p for p in (store.get(conn, "positions", user_id=scope) or [])
-                           if p.get("t") == pos["t"]), None)
-            if _ainda is None:
-                _motivo_nao = "a posição já não estava na carteira (fechada por outro caminho)"
+                    _motivo_nao = ("o motor recusou a venda — as ações estão travadas como "
+                                   "lastro de uma CALL coberta aberta")
+                events.append({"time": _now_str(), "kind": "warn", "t": pos["t"],
+                               "text": (f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda "
+                                        f"foi feita porque {_motivo_nao}. Nada foi debitado do "
+                                        f"teto diário de operações.")})
+                continue
+            executed += 1
+            _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)
+            if livre < (pos.get("qty") or 0):
+                # parcial: o motor vendeu só o livre (`livre` lido dele antes da venda)
+                _txt = (f"Proteção simulada: {pos['t']} — {livre} de {pos.get('qty')} ação(ões) vendidas "
+                        f"({motivo}) a R$ {skill_ref.num_br(price)}; {pos.get('qtyTravada')} seguem travadas como "
+                        f"lastro. Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
             else:
-                _motivo_nao = ("o motor recusou a venda — as ações estão travadas como "
-                               "lastro de uma CALL coberta aberta")
-            events.append({"time": _now_str(), "kind": "warn", "t": pos["t"],
-                           "text": (f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda "
-                                    f"foi feita porque {_motivo_nao}. Nada foi debitado do "
-                                    f"teto diário de operações.")})
+                _txt = (f"Proteção simulada: {pos['t']} vendido ({motivo}) a R$ {skill_ref.num_br(price)}."
+                        f" Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
+            # `t`/`tag` (item 2): o marco já existia como `breach_stop`/`motivo` e
+            # morria aqui — só `text` viajava até o push, que caía no genérico.
+            # 261127: `preco` alimenta o CORPO curto do push (`skill_ref.push_corpo`).
+            # Venda PARCIAL não leva `preco`: o corpo curto não diria quantas ações
+            # ficaram travadas, então ela cai no `text` completo (cortado em 110).
+            # 261209-cot (A1): a FONTE do preço que decidiu a venda viaja
+            # estruturada (`fonte`, `fallback`) — rotulada, nunca no `text` (os
+            # guardiões do corpo do push leem o texto).
+            events.append({"time": _now_str(), "kind": "buy", "t": pos["t"],
+                           "tag": "stop" if breach_stop else "alvo", "pnl": pnl,
+                           "fonte": q.get("source"), **({"fallback": True} if q.get("fallback") else {}),
+                           **({"preco": price} if livre >= (pos.get("qty") or 0) else {}),
+                           "text": _txt})
+        except Exception as e:  # noqa: BLE001 — 1 posição não derruba as demais
+            _t_err = str(pos.get("t") if isinstance(pos, dict) else pos)
+            obslog.log("agent", f"posição {_t_err} falhou na avaliação: {type(e).__name__}: {str(e)[:120]}",
+                       level="warn", uid=str(scope)[:8], origem=origem)
+            events.append({"time": _now_str(), "kind": "warn", "t": _t_err,
+                           "text": (f"{_t_err}: erro ao avaliar a posição neste ciclo ({type(e).__name__}). "
+                                    f"Nenhuma operação foi feita nela; as demais posições seguiram "
+                                    f"normalmente. Tento de novo no próximo ciclo.")})
             continue
-        executed += 1
-        _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)
-        if livre < (pos.get("qty") or 0):
-            # parcial: o motor vendeu só o livre (`livre` lido dele antes da venda)
-            _txt = (f"Proteção simulada: {pos['t']} — {livre} de {pos.get('qty')} ação(ões) vendidas "
-                    f"({motivo}) a R$ {skill_ref.num_br(price)}; {pos.get('qtyTravada')} seguem travadas como "
-                    f"lastro. Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
-        else:
-            _txt = (f"Proteção simulada: {pos['t']} vendido ({motivo}) a R$ {skill_ref.num_br(price)}."
-                    f" Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
-        # `t`/`tag` (item 2): o marco já existia como `breach_stop`/`motivo` e
-        # morria aqui — só `text` viajava até o push, que caía no genérico.
-        # 261127: `preco` alimenta o CORPO curto do push (`skill_ref.push_corpo`).
-        # Venda PARCIAL não leva `preco`: o corpo curto não diria quantas ações
-        # ficaram travadas, então ela cai no `text` completo (cortado em 110).
-        events.append({"time": _now_str(), "kind": "buy", "t": pos["t"],
-                       "tag": "stop" if breach_stop else "alvo", "pnl": pnl,
-                       **({"preco": price} if livre >= (pos.get("qty") or 0) else {}),
-                       "text": _txt})
     executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed, events,
                                       app_mode=app_mode, somente_vencimento=False)
     # Fase B: entrada automática — DEPOIS da saída (stop/alvo) e das opções,
@@ -1383,9 +1535,26 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
     executed = await _avaliar_entradas(conn, scope, ag, par, app_mode, positions, executed, events)
     dur = time.monotonic() - t0
     resumo = f"Ciclo ({origem}) em {dur:.1f}s · {len(positions)} posição(ões) · {executed} execução(ões)"
+    if backup:
+        # A1: preço servido pelo backup é dado REAL e ROTULADO (princípio 3/4).
+        from .candle_provider import MOTIVOS_SEM_COTACAO  # import local: sem ciclo
+        resumo += (" · cotação de reserva (Yahoo, backup oficial) em "
+                   + ", ".join(f"{t} (brapi: {MOTIVOS_SEM_COTACAO.get(m, m or 'sem cotação')})"
+                               for t, m in backup))
     if sem_cotacao:
-        resumo += f" · SEM cotação: {', '.join(sem_cotacao)} (provável rate-limit do provedor — tento no próximo ciclo)"
+        # A2: o motivo é o que a fonte disse — antes era o palpite "provável
+        # rate-limit do provedor" (guardião em test_fase3_operador atualizado).
+        resumo += (" · SEM cotação: "
+                   + "; ".join(f"{t} ({motivos_sem[t]})" for t in sem_cotacao)
+                   + " — stop/alvo dessas posições NÃO foram avaliados nesta passada; "
+                     "tento de novo no próximo ciclo")
         events.append({"time": _now_str(), "kind": "warn", "text": resumo})
+        obslog.log("agent", f"sem cotação: {', '.join(sem_cotacao)} — stop/alvo não avaliados",
+                   level="warn", uid=str(scope)[:8], origem=origem,
+                   motivos="; ".join(
+                       f"{t}:{(quotes_data.get(t) or {}).get('motivoBrapi') or '-'}/"
+                       f"{(quotes_data.get(t) or {}).get('motivo') or '-'}" for t in sem_cotacao),
+                   detalhe=motivos_sem[sem_cotacao[0]])
     elif not events:
         events.append({"time": _now_str(), "kind": "info",
                        "text": resumo + ". Nenhum stop/alvo atingido."})
@@ -1397,7 +1566,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
     # `appMode` (260824-i45, item 2): o modo já foi lido acima para o
     # `agent_params`; devolvê-lo poupa o funil D3 de uma leitura de kv por
     # usuário por tick só para escolher o vocabulário do título.
-    return {"events": events, "executed": executed, "appMode": app_mode}
+    return {"events": events, "executed": executed, "appMode": app_mode, **diag}
 
 
 def _agent_rows(conn) -> list:
@@ -1837,12 +2006,12 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                                     _extra = {"kind": "ordem"}
                                     if _TICKER_PUSH_RE.match(_tk):
                                         _extra["t"] = _tk
-                                    try:
-                                        await notify_push(uid, skill_ref.push_titulo(_modo, ev.get("tag"), _tk),
-                                                          skill_ref.push_corpo(_modo, ev.get("tag"), ev, ev["text"]),
-                                                          extra=_extra)
-                                    except Exception:  # noqa: BLE001 — push é best-effort
-                                        _registrar_push_falho()
+                                    # 261209-psh (A5): `_avisar` conta também a
+                                    # entrega zero, não só a exceção.
+                                    await _avisar(notify_push, uid,
+                                                  skill_ref.push_titulo(_modo, ev.get("tag"), _tk),
+                                                  skill_ref.push_corpo(_modo, ev.get("tag"), ev, ev["text"]),
+                                                  _extra)
                         LAST_PENDING.update(at=datetime.now(BRT).strftime("%d/%m %H:%M"),
                                             escopos=len(escopos), executadas=_executadas,
                                             canceladas=_canceladas, erro=None)
@@ -1853,6 +2022,10 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                 _erros = []
                 LAST_RUN.update(at=datetime.now(BRT).strftime("%d/%m %H:%M"), usuarios=0, executadas=0, erro=None)
                 _agora = time.time()
+                # A3 (auditoria 2026-12-09): agregado do tick para UMA linha de
+                # log — antes o caminho normal não logava nada e era impossível
+                # saber, pelos logs, se o Operador tinha rodado.
+                _tick = {"posicoes": 0, "fontes": {}, "semCotacao": 0}
                 for uid in list_server_users(conn):
                     # Gate por usuário: respeita o intervalMin DELE (default 15).
                     # Sem app_mode de propósito: só o campo `intervalMin` é lido
@@ -1883,38 +2056,23 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                         r = await run_cycle_for(conn, uid, quotes_getter, origem="agendado", snapshot_getter=snapshot_getter,
                                                 option_quotes_getter=option_quotes_getter)
                         LAST_RUN["executadas"] += r["executed"]
-                        if notify_push and r["executed"]:
-                            # 260824-i45 (itens 1 e 2): itera sobre os EVENTOS
-                            # (não sobre uma lista de textos), preservando o
-                            # filtro `kind == "buy"`. O modo vem do próprio
-                            # retorno do ciclo — sem leitura de kv extra.
-                            _modo = "operador" if r.get("appMode") == "operador" else "educacional"
-                            # 260824-kc2: uma leitura de prefs por uid, aqui
-                            # dentro (só quando o ciclo executou algo), serve
-                            # todos os eventos desta passada.
-                            _prefs = push.prefs_for(conn, uid)
-                            for e in r["events"]:
-                                if e.get("kind") != "buy":
-                                    continue
-                                # Gate por CLASSE, antes do envio e sem tocar
-                                # em `LAST_RUN["executadas"]` (já contabilizado
-                                # acima). Os eventos seguem persistidos por
-                                # `run_cycle_for`: o rastro em `agent.events`
-                                # não depende da preferência de push.
-                                _classe = push.classe_do_evento(e.get("tag"))
-                                if _classe and not (_prefs or {}).get(_classe, True):
-                                    continue
-                                _tk = str(e.get("t") or "")
-                                _extra = {"kind": "operador"}
-                                if _TICKER_PUSH_RE.match(_tk):
-                                    _extra["t"] = _tk
-                                try:
-                                    await notify_push(uid, skill_ref.push_titulo(_modo, e.get("tag"), _tk),
-                                                      skill_ref.push_corpo(_modo, e.get("tag"), e, e["text"]),
-                                                      extra=_extra)
-                                except Exception:  # noqa: BLE001 — push é best-effort
-                                    _registrar_push_falho()
+                        _tick["posicoes"] += int(r.get("posicoes") or 0)
+                        for _f, _n in (r.get("fontes") or {}).items():
+                            _tick["fontes"][_f] = _tick["fontes"].get(_f, 0) + _n
+                        if r.get("semCotacao"):
+                            _tick["semCotacao"] += len(r["semCotacao"])
+                            # M4: passada sem cotação NÃO consome o intervalo
+                            # do usuário — o próximo tick (cadência base)
+                            # tenta de novo, em vez de esperar intervalMin.
+                            LAST_USER_RUN[uid] = _ult
+                            # A2: aviso ativo, 1x/usuário/dia, classe protecao.
+                            await _push_sem_cotacao(conn, uid, r, push)
+                        # Quick 261209-psh (A6): funil único — o mesmo de /api/cycle,
+                        # ciclo imediato e run-now (filtro buy, prefs, `t`, contagem
+                        # de entrega). Ver `push_eventos_executados`.
+                        await push_eventos_executados(conn, uid, r, notify_push)
                     except Exception as e:  # noqa: BLE001 — 1 usuário não derruba o laço
+                        LAST_USER_RUN[uid] = _ult   # M4: ciclo com erro não consome o intervalo
                         _erros.append(f"{uid[:8]}…: {e}")
                         print(f"[agent] ciclo de {uid} falhou: {e}")
                 _push_run_history({"at": LAST_RUN["at"], "duracaoS": round(time.monotonic() - _t0, 1),
@@ -1922,6 +2080,12 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                                    "erros": _erros})
                 if _erros:
                     LAST_RUN["erro"] = "; ".join(_erros)[:300]
+                obslog.log("agent",
+                           f"tick: usuarios={LAST_RUN['usuarios']} posicoes={_tick['posicoes']} "
+                           f"fontes={','.join(f'{k}:{v}' for k, v in sorted(_tick['fontes'].items())) or '-'} "
+                           f"semCotacao={_tick['semCotacao']} executadas={LAST_RUN['executadas']} "
+                           f"erros={len(_erros)}",
+                           level="warn" if (_tick["semCotacao"] or _erros) else "info")
         except Exception as e:  # noqa: BLE001
             print(f"[agent] laço: {e}")
         if once:

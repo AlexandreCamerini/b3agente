@@ -78,6 +78,7 @@ import { falarTexto, calarVoz, setVozConfig, listarVozes } from "./pet/vozBoris.
 import { AiNote, SUBLINHADO, SetorAlvo, ConceitoSheet } from "./entendimento.jsx";
 import { DiaNaBolsaCard, FaixaDecisao } from "./diaNaBolsa.jsx";
 import { estadoOperadorIA } from "./operadorIA.js";
+import { protecaoSemOperador, protecaoSemOperadorDoEstado } from "./operadorIA.js";   // 261209-psh (A8)
 // Fase 38 (38-03): ponte kb×conceito — helper puro que valida o catálogo da
 // KB buscado abaixo (ConceitoSheet importa o outro helper, verbeteDoCatalogo).
 // Fase 38 (38-04, KB-01): filtrarVerbetes/agruparPorFamilia — filtros puros
@@ -6097,6 +6098,28 @@ function LinhaChamadaOpcoes({ curadoria, cp, onIr }) {
   );
 }
 
+// Quick 261209-psh (auditoria 2026-12-09, A8): stop/alvo armado com o Operador
+// no servidor DESLIGADO — a proteção só é avaliada com o app aberto. Antes isto
+// só existia no Diário (Perfil → Logs). Texto de copy.js `protecaoSemOperador`,
+// espelho de skill_ref.PROTECAO_SEM_OPERADOR. role="status": anuncia sem roubar
+// foco. `onLigar` só na tela do Operador (lá o toggle é o gesto); na Home o card
+// do Operador logo abaixo já é o caminho.
+function BannerProtecaoSemOperador({ cp, onLigar, busy }) {
+  const P = (cp && cp.protecaoSemOperador) || null;
+  if (!P) return null;
+  return (
+    <div role="status" data-testid="aviso-protecao-sem-operador" style={{ marginBottom: "12px", padding: "11px 13px", borderRadius: "10px", border: `1px solid ${T.warn}`, background: "color-mix(in srgb, " + T.warn + " 10%, transparent)" }}>
+      <div style={{ fontSize: "13px", fontWeight: 800, color: T.warn }}>{P.aviso_titulo}</div>
+      <p style={{ margin: "5px 0 0", fontSize: "12px", lineHeight: 1.5, color: T.textSecondary }}>{P.aviso_texto}</p>
+      {onLigar && (
+        <button onClick={onLigar} disabled={busy} style={{ marginTop: "9px", padding: "9px 14px", minHeight: "44px", borderRadius: "10px", border: `1px solid ${T.accent}`, background: T.accentTint, color: T.accent, fontWeight: 800, fontSize: "12px", opacity: busy ? 0.6 : 1 }}>
+          {P.botao_ligar}
+        </button>
+      )}
+    </div>
+  );
+}
+
 // Onda K (2026-10-10, quick 261010-f51): cartão de destaque do Operador IA — ele ficava perdido no meio do
 // texto como uma linha-link neutra. Estado lido de data.agent como o card-herói do AgenteScreen
 // (serverEnabled && logado); NÃO chama agentStatus (sem requisição nova na home). Kill-switch global e
@@ -6106,7 +6129,12 @@ function OperadorIACard({ ctx }) {
   const est = estadoOperadorIA({ agent: data && data.agent, logado: !!ctx.authUser, operador: !!operador });
   const E = cp.operadorIAEstado || {};
   const linha = (est.modo ? `${E[est.codigo] || ""} · ${E[est.modo] || ""}` : (E[est.codigo] || "")).replace(/^ · | · $/g, "") || "—";
+  // 261209-psh (A8): sem requisição nova — regra espelhada de list_protecao_sem_operador
+  // sobre o agent e a carteira de `data`, que o getState logado já reconcilia com o servidor (M3).
+  const semOperador = protecaoSemOperadorDoEstado(data, !!ctx.authUser);
   return (
+    <>
+    {semOperador && <BannerProtecaoSemOperador cp={cp} />}
     <button type="button" onClick={() => ctx.goAgente()} aria-label={`${cp.linkOperadorIA || "Abrir o Operador IA"}. ${linha}`}
       style={{ ...card, width: "100%", minHeight: "56px", border: `1px solid ${T.accent}`, padding: `${SP[3]}px ${SP[4]}px`, display: "flex", alignItems: "center", gap: `${SP[3]}px`, textAlign: "left", color: T.textPrimary, cursor: "pointer" }}>
       <span aria-hidden style={{ display: "flex", flexShrink: 0 }}><NavIcon id="agente" size={22} color={T.accent} /></span>
@@ -6117,6 +6145,7 @@ function OperadorIACard({ ctx }) {
       </span>
       <span aria-hidden style={{ flexShrink: 0, color: T.accent, fontWeight: 800, fontSize: "13px" }}>{cp.operadorIACardCta || "Abrir"} ›</span>
     </button>
+    </>
   );
 }
 
@@ -6555,6 +6584,11 @@ function AgenteScreen({ ctx }) {
   const rebExec = !!(reb && reb.execucao && srv.meuModo === "sinalizar");
   const rebEntrada = !!(reb && reb.entradaAuto && !srv.minhaEntradaAuto);
   const cpReb = copyFor("operador").rebaixamentoOperador;
+  // 261209-psh (A8): o booleano do SERVIDOR (`minhaProtecaoSemOperador`) manda
+  // quando o status chegou; antes dele, a regra espelhada sobre o doc local.
+  const semOperador = logged && (srv && typeof srv.minhaProtecaoSemOperador === "boolean"
+    ? srv.minhaProtecaoSemOperador
+    : protecaoSemOperador({ agent: ag, positions: data.positions, logado: logged }));
   const cienteEntrada = async () => {
     try { await putAg({ entradaAuto: false }); }
     catch (e) { A.flash && A.flash("Não deu para registrar: " + ((e && e.message) || String(e))); }
@@ -6642,6 +6676,11 @@ function AgenteScreen({ ctx }) {
               Trocar para Modo Operador →
             </button>
           </p>
+        )}
+        {semOperador && (
+          <div style={{ marginTop: "12px" }}>
+            <BannerProtecaoSemOperador cp={ctx.cp} busy={srvBusy} onLigar={() => setServer(true)} />
+          </div>
         )}
         {/* Quick 261014-upj: a saída do Modo Operador desliga execução e
             entrada automática e a volta NÃO religa (decisão travada no
@@ -10044,6 +10083,17 @@ export default function App() {
     if (!data || !data.config) return;
     setVozConfig({ ativa: data.config.vozAtiva !== false, vozId: data.config.vozId || "" });
   }, [data && data.config && data.config.vozAtiva, data && data.config && data.config.vozId]);
+  // Quick 261209-psh (auditoria 2026-12-09, A4): com conta e permissão JÁ
+  // concedida, o token APNs é (re)registrado sozinho a cada login/boot — antes
+  // só o botão "Ativar push" registrava, e reinstalar o app ou a Apple renovar
+  // o token deixava a conta sem aparelho (o push do stop morria calado).
+  // `silent` só LÊ a permissão: nunca pergunta sem gesto do usuário. Falha aqui
+  // é silenciosa de propósito — o diagnóstico mora no Perfil → Push.
+  useEffect(() => {
+    if (!isNative || !(authUser && authUser.id)) return;
+    notify.registerPush((tk) => store.registerPushToken(tk), { silent: true })
+      .catch(() => { /* best-effort: o botão manual segue disponível */ });
+  }, [authUser && authUser.id]);
   // Toque no aviso de condição atingida → a tela do ativo, não a aba inicial.
   // Registrado UMA vez, no boot. `reservarDonoProativo` garante que, se for a
   // estreia da pessoa no conceito, a explicação venha com os números do ativo

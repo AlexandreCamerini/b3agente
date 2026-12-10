@@ -57,8 +57,19 @@ def test_scheduler_loop_registra_push_falho_no_except_certo():
     chama o contador em vez de engolir a exceção."""
     import pathlib
     src = (pathlib.Path(__file__).resolve().parents[1] / "app" / "agent.py").read_text(encoding="utf-8")
-    assert src.count("except Exception:  # noqa: BLE001 — push é best-effort\n                                    _registrar_push_falho()") == 1, \
+    # NOTA 261209-psh (A5/A6): o bloco inline do laço virou o funil único
+    # `push_eventos_executados` → `_avisar` (usado também por /api/cycle, ciclo
+    # imediato, run-now e ordens pendentes). A âncora acompanha a mudança: o
+    # except agora mora em `_avisar`, que conta também a ENTREGA zero
+    # (`_contar_entrega`), e o laço PRECISA passar pelo funil.
+    avisar = src.split("async def _avisar(")[1].split("\nasync def ")[0].split("\ndef ")[0]
+    assert "except Exception:  # noqa: BLE001 — push é best-effort\n        _registrar_push_falho()" in avisar, \
         "o except do push por ação executada não está chamando _registrar_push_falho()"
+    assert "_contar_entrega(await notify_push(" in avisar
+    funil = src.split("async def push_eventos_executados(")[1].split("\nasync def ")[0]
+    assert "await _avisar(notify_push" in funil
+    laco = src.split("async def scheduler_loop(")[1]
+    assert "await push_eventos_executados(conn, uid, r, notify_push)" in laco
 
 
 # --------------------------------------------------------------------------

@@ -124,7 +124,8 @@ function paresDoModo(modoSrc) {
 // 2026-10-14 (quick 261014-upj): REBAIXAMENTO_OPERADOR idem.
 // Fase 50 (2026-10-21): MARCOS_PLANO (marcos do motor) idem.
 // Fase 51 (2026-11): DIA_NA_BOLSA entra no mesmo guardião.
-const DICTS = ["HISTORICO", "HISTORICO_ROTULO", "ENTRADA_AUTO", "RECONCILIACAO_ELEGIBILIDADE", "RETORNO_ACUMULADO", "CURVA_EVOLUCAO", "EXECUCAO_FORA_PREGAO", "REBAIXAMENTO_OPERADOR", "MARCOS_PLANO", "DIA_NA_BOLSA"];
+// 2026-12-09 (quick 261209-psh, A8): PROTECAO_SEM_OPERADOR idem.
+const DICTS = ["HISTORICO", "HISTORICO_ROTULO", "ENTRADA_AUTO", "RECONCILIACAO_ELEGIBILIDADE", "RETORNO_ACUMULADO", "CURVA_EVOLUCAO", "EXECUCAO_FORA_PREGAO", "REBAIXAMENTO_OPERADOR", "MARCOS_PLANO", "DIA_NA_BOLSA", "PROTECAO_SEM_OPERADOR"];
 // Python "educacional" ↔ JS "estudo"; "operador" ↔ "operador".
 const MODO_JS = { educacional: "estudo", operador: "operador" };
 const CHAVE_JS = {
@@ -136,8 +137,10 @@ const CHAVE_JS = {
   REBAIXAMENTO_OPERADOR: "rebaixamentoOperador",
   MARCOS_PLANO: "marcosPlano",
   DIA_NA_BOLSA: "diaNaBolsa",
+  PROTECAO_SEM_OPERADOR: "protecaoSemOperador",
 };
 const CHAVES_ESPERADAS = {
+  PROTECAO_SEM_OPERADOR: ["aviso_titulo", "aviso_texto", "botao_ligar"],
   HISTORICO: ["elegivel", "inelegivel", "insuficiente", "nunca_medido", "aposentado", "desatualizado"],
   HISTORICO_ROTULO: ["elegivel", "inelegivel", "insuficiente", "nunca_medido", "aposentado"],
   ENTRADA_AUTO: ["regra", "contraste", "por_setup_disponivel", "por_setup_bloqueado"],

@@ -36,6 +36,7 @@ import * as sync from "./sync.js";
 // de skill_ref.EXECUCAO_FORA_PREGAO e relógio BRT (nunca UTC).
 import { execucaoForaPregaoTxt, marcosPlanoTxt } from "./copy.js";
 import { hojeBRT, horaMinutoBRT } from "./evolucaoPosicao.js";
+import { reconciliarOperador } from "./reconciliarOperador.js";   // 261209-psh (M1/M3)
 
 // Normaliza a entrada do usuario igual ao servidor: sem espacos, MAIUSCULAS,
 // sem sufixo .SA, mantendo so A-Z0-9. Ex.: "petr4 " -> "PETR4".
@@ -484,11 +485,19 @@ function serverStore() {
 // sem plugin nativo e sem import dinamico - nada que possa "travar" no boot.
 // Chaves do agente que o SERVIDOR é dono (putAgent as envia; cycle logado as adota de volta).
 // Hoisted de putAgent na quick 261021-spd para os dois usos não divergirem.
+// Quick 261209-psh (A7): `allocPct` entra — o slider do iPhone não chegava ao
+// servidor, que dimensionava a entrada automática com o default de 5%.
+// Guardião: web/tests/test_agent_server_keys_alloc.mjs (toda chave de agent_params).
 const SERVER_KEYS = ["serverEnabled", "mode", "rules", "trailingPct", "trailingMode",
                      "trailingAtrMult", "trailingLookback", "alvoDinamico", "maxOpsDia",
-                     "maxValorOp", "intervalMin", "lastSeenAt", "entradaAuto"];
+                     "maxValorOp", "intervalMin", "lastSeenAt", "entradaAuto", "allocPct"];
 
 function deviceStore() {
+  // Quick 261209-psh (M1–M3): escrita do Operador em voo (putConfig/putAgent).
+  // `getState` só reconcilia appMode/agent com o servidor quando não há nenhuma
+  // e nenhuma começou durante a leitura (`_opSeq` mudou).
+  let _opEmVoo = 0;
+  let _opSeq = 0;
   // FASE 3 (item 1): escopo por usuário NO APARELHO. Anônimo usa a chave BASE
   // (INALTERADA — usuário existente/sem login não migra nada e não corre risco
   // de tela branca). Logado usa um namespace por user_id. Tudo segue em
@@ -819,9 +828,15 @@ function deviceStore() {
     async getState() {
       ensure();
       if (sync.hasSession()) {
+        // Quick 261209-psh (M1/M3): além da carteira, o estado do Operador
+        // (appMode + chaves do agent que o servidor é dono) volta ao aparelho.
+        // Só quando nenhum putConfig/putAgent está em voo nem começou durante
+        // a leitura — senão uma resposta velha desfaria a troca recém-feita.
+        const seq = _opSeq;
         try {
           const r = await api.getState();
           _adotarCarteiraDoServidor(r);
+          if (_opEmVoo === 0 && seq === _opSeq) reconciliarOperador(doc, r, SERVER_KEYS);
           write();
         } catch { /* offline: doc local segue valendo */ }
       }
@@ -830,6 +845,7 @@ function deviceStore() {
     async putConfig(patch) {
       ensure();
       const c = doc.config;
+      const antes = JSON.parse(JSON.stringify(c));   // 261209-psh (M2): base do revert
       for (const k of ["provider", "model", "baseUrl", "serverUrl"]) if (typeof patch[k] === "string") c[k] = patch[k];
       if (typeof patch.serverUrl === "string") writeSrvGlobal(patch.serverUrl); // FASE 6 (fix 1): espelho global do aparelho
       if (patch.keySource === "env" || patch.keySource === "manual") c.keySource = patch.keySource;
@@ -983,7 +999,20 @@ function deviceStore() {
         if (enviar.permitirOpcaoADescoberto === true && !enviar.descobertoTermo && c.descobertoTermo) {
           enviar.descobertoTermo = c.descobertoTermo;
         }
-        if (Object.keys(enviar).length) await api.putConfig(enviar);
+        // Quick 261209-psh (M2): se o servidor recusa ou a rede cai, o que
+        // subiria volta ao valor anterior no aparelho — antes o local ficava
+        // "operador" com o servidor em "estudo", sem retry (o ciclo só
+        // sinalizava e a UI dizia o contrário). O erro segue subindo.
+        if (Object.keys(enviar).length) {
+          _opEmVoo++; _opSeq++;
+          try {
+            await api.putConfig(enviar);
+          } catch (e) {
+            for (const k of Object.keys(enviar)) c[k] = antes[k];
+            write();
+            throw e;
+          } finally { _opEmVoo--; }
+        }
       }
       return pub();
     },
@@ -2160,7 +2189,9 @@ function deviceStore() {
         if ("serverEnabled" in sb && !sync.hasSession()) {
           throw new Error("Entre na sua conta para ligar o Operador no servidor (ele roda por conta, com o app fechado).");
         }
-        const r = await api.putAgent(sb);
+        _opEmVoo++; _opSeq++;   // 261209-psh: getState não adota agent velho por cima
+        let r;
+        try { r = await api.putAgent(sb); } finally { _opEmVoo--; }
         const ag = (r && r.agent) || {};
         for (const k of SERVER_KEYS) if (k in ag) doc.agent[k] = ag[k];
       }
