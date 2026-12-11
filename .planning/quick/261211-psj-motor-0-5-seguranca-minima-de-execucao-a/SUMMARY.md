@@ -6,9 +6,11 @@ commits: [e978e3c6, 2841f9b0, 0fc9335f, f6b166b6, 7d8e4f2d, fe231ee2, 4956e236, 
 # Summary — Motor 0.5: segurança mínima de execução antes do pregão de 14/12
 
 Fase 0.5 do plano "Motor de Decisão de Ordens" (ADR-028 a escrever na Fase 1).
-Fecha os dois incidentes reproduzíveis sem esperar o núcleo puro: venda RENT3
-no fechamento da véspera (11/12 10:05) e vencimento registrado às 10:00 como
-"COMPRA a 0,00".
+Ataca os dois incidentes reproduzíveis sem esperar o núcleo puro. O vencimento
+registrado às 10:00 como "COMPRA a 0,00" fica fechado. A venda RENT3 no
+fechamento da véspera (11/12 10:05) fica fechada só se o carimbo da fonte, na
+abertura, ainda for o da véspera; isso não está provado (ver "Carimbo real das
+fontes").
 
 ## O que mudou
 
@@ -93,3 +95,15 @@ todo stop fica enfileirado com push `cotacao_atrasada`; com Yahoo de backup
 (15 min constantes) isso é o comportamento esperado. Válvula: env
 `B3_MOTOR_MAX_IDADE_COTACAO_S` no Railway. Medir em 14/12 por `idadeCotacaoS`
 das vendas e `atrasadas=N` no tick.
+
+## Carimbo real das fontes (fixtures pós-fechamento de 11/12)
+
+- brapi MGLU3: `regularMarketTime = 2026-12-11T21:00:00.000Z` → `asOf` 18:00:00
+  BRT (o mapeador converte ISO corretamente; guardiões `test_frescor*.py` usam a
+  fixture real). Valor redondo no fim do after: parece carimbo de sessão, não
+  de último negócio.
+- Yahoo v8 chart: 18:05:49 BRT → hora de atualização do registro, não de negócio.
+- Consequência: se na abertura a brapi mantiver o carimbo da véspera até o
+  primeiro negócio, o caso RENT3 fica barrado (`fora_do_pregao_corrente`); se
+  ela carimbar a hora da consulta, passa. O teste definitivo é a captura de
+  segunda 14/12 entre 09:55 e 10:15.
