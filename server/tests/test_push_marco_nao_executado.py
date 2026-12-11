@@ -287,7 +287,9 @@ def test_titulo_nao_executado_cabe_e_diz_simulado(modo, tag):
 
 @pytest.mark.parametrize("modo", ["operador", "educacional", "marciano"])
 @pytest.mark.parametrize("tipo", ["stop", "alvo"])
-@pytest.mark.parametrize("motivo,limite", [("teto_diario", 10), ("teto_operacao", 100000.0), ("lastro", None)])
+# 261211-psj (2026-12-11): + motivo "cotacao_atrasada" (R1, frescor da cotação).
+@pytest.mark.parametrize("motivo,limite", [("teto_diario", 10), ("teto_operacao", 100000.0), ("lastro", None),
+                                           ("cotacao_atrasada", None)])
 def test_corpo_nao_executado_cabe_virgula_pt_br_sem_proibidos(modo, tipo, motivo, limite):
     c = skill_ref.push_corpo_nao_executado(modo, tipo, motivo,
                                            {"preco": 1234.56, "limite": limite}, "fb")
@@ -303,6 +305,8 @@ def test_corpo_nao_executado_cabe_virgula_pt_br_sem_proibidos(modo, tipo, motivo
         assert "100.000,00" in c
     if motivo == "teto_diario":
         assert "10" in c
+    if motivo == "cotacao_atrasada" and c != "fb":
+        assert "atrasad" in baixo, c
 
 
 def test_corpo_nao_executado_degrada_para_fallback():
