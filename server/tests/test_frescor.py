@@ -21,6 +21,8 @@ def _ep(*a):
     ("1797023149", 1797023149),
     (None, None), ("", None), (True, None),
     ("2026-12-11T21:00:00", None), ("lixo", None), (0, None), (-5, None),
+    # Revisão adversarial 261211-psj: epoch em ms / absurdo não é carimbo (fail-closed).
+    (1797023149000, None), ("1797023149000", None), (1e20, None), (float("nan"), None),
 ])
 def test_carimbo_epoch(v, esperado):
     assert frescor.carimbo_epoch(v) == esperado
@@ -116,3 +118,16 @@ def test_frase_limpa(motivo, fonte):
         assert "fonte não informada" in txt
     if motivo == "fora_do_pregao_corrente":
         assert "10/12 17:07" in txt
+
+
+def test_avaliar_nunca_levanta_com_carimbo_absurdo():
+    # Revisão adversarial 261211-psj: antes, ValueError/OverflowError derrubava o lote.
+    agora = datetime(2026, 12, 11, 10, 5, tzinfo=BRT)
+    for v in (1797023149000, 10 ** 20, 2 ** 70):
+        r = frescor.avaliar(v, agora)
+        assert r["ok"] is False and r["motivo"] == "sem_carimbo"
+
+
+def test_frase_atrasada_arredonda_idade_para_cima():
+    t = frescor.frase({"motivo": "cotacao_atrasada", "idadeS": 915, "maxIdadeS": 900}, "yahoo")
+    assert "16 min" in t and "15 min" in t and "tem 15 min" not in t

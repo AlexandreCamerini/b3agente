@@ -31,12 +31,25 @@ PRODUÇÃO e NÃO libera nada aqui: reabriria o incidente RENT3 (carimbo da
 véspera às 10:05). Cotação de after-market é do mesmo dia e depois da
 ABERTURA, então a regra 2 nunca a barrou.
 """
+import math
 import os
 from datetime import datetime, timezone
 
 from . import pregao
 
 MAX_IDADE_PADRAO_S = 900
+
+
+def _epoch_plausivel(n):
+    """Epoch em SEGUNDOS entre 2001 e 2100, senão None. Revisão adversarial
+    (2026-12-11): epoch em milissegundos ou lixo estourava `fromtimestamp` em
+    `avaliar` (ValueError/OverflowError) e derrubava o lote inteiro de cotações."""
+    try:
+        if n != n or not (1_000_000_000 <= n <= 4_102_444_800):
+            return None
+        return int(n)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def carimbo_epoch(v):
@@ -47,14 +60,13 @@ def carimbo_epoch(v):
     if v is None or isinstance(v, bool):
         return None
     if isinstance(v, (int, float)):
-        return int(v) if v > 0 else None
+        return _epoch_plausivel(v)
     if isinstance(v, str):
         s = v.strip()
         if not s:
             return None
         if s.isdigit():
-            n = int(s)
-            return n if n > 0 else None
+            return _epoch_plausivel(int(s))
         try:
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
         except ValueError:
@@ -88,7 +100,11 @@ def avaliar(as_of, agora, max_idade_s_=None) -> dict:
     if as_of is None:
         return {"ok": False, "motivo": "sem_carimbo", "idadeS": None,
                 "asOf": None, "maxIdadeS": limite}
-    dt = datetime.fromtimestamp(int(as_of), tz=timezone.utc).astimezone(pregao.BRT)
+    try:
+        dt = datetime.fromtimestamp(int(as_of), tz=timezone.utc).astimezone(pregao.BRT)
+    except (ValueError, OverflowError, OSError, TypeError):
+        return {"ok": False, "motivo": "sem_carimbo", "idadeS": None,
+                "asOf": None, "maxIdadeS": limite}
     idade = max(0, int((agora - dt).total_seconds()))
     base = {"idadeS": idade, "asOf": dt.isoformat(), "maxIdadeS": limite}
     motivo = None
@@ -124,7 +140,8 @@ def frase(fr: dict, fonte) -> str:
         idade = (fr or {}).get("idadeS")
         lim = (fr or {}).get("maxIdadeS")
         if idade is not None and lim is not None:
-            return (f"a cotação ({fonte_txt}) tem {round(idade / 60)} min, "
+            # ceil: 915 s não pode virar "15 min, acima de 15 min" (contraditório).
+            return (f"a cotação ({fonte_txt}) tem {math.ceil(idade / 60)} min, "
                     f"acima do limite de {round(lim / 60)} min")
         return f"a cotação ({fonte_txt}) está atrasada"
     return f"a cotação ({fonte_txt}) não é do pregão atual"
