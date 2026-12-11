@@ -103,6 +103,42 @@ async def _avisar(notify_push, uid, titulo, corpo, extra) -> None:
         _registrar_push_falho()
 
 
+PUSH_NAO_EXECUTADO_KV = "pushMarcoNaoExecutado"
+
+
+def _marco_nao_executado(tipo: str, motivo: str, ticker: str, preco, limite=None, fonte=None) -> dict:
+    """Campo estruturado `naoExecutado` do evento (261211-nex): o servidor
+    executaria stop/alvo, mas um guarda barrou. Nunca vai no topo do evento
+    (`t`/`tag` mudariam roteamento e classe) — precedente `marcoMotor`."""
+    return {"tipo": tipo, "motivo": motivo, "t": ticker, "preco": preco,
+            "limite": limite, "fonte": fonte}
+
+
+def tem_marco_nao_executado(res) -> bool:
+    """True se o retorno do ciclo traz algum evento com `naoExecutado`."""
+    return any(isinstance(e, dict) and isinstance(e.get("naoExecutado"), dict)
+               for e in ((res or {}).get("events") or []))
+
+
+def _reservar_push_nao_executado(conn, uid, chave: str) -> bool:
+    """Dedupe 1 push por chave por dia BRT, kv persistida. Marca ANTES de
+    enviar (get+set sem await entre eles). Falha de kv: fail-open (envia) + warn no obslog."""
+    hoje = _today()
+    try:
+        est = db.kv_get(conn, PUSH_NAO_EXECUTADO_KV, None, user_id=uid)
+        chaves = list(est.get("chaves") or []) if isinstance(est, dict) and est.get("data") == hoje else []
+        if chave in chaves:
+            return False
+        chaves.append(chave)
+        db.kv_set(conn, PUSH_NAO_EXECUTADO_KV, {"data": hoje, "chaves": chaves}, user_id=uid)
+    except Exception as exc:  # noqa: BLE001 — fail-open: o único alerta do marco vale mais que o risco de repetir
+        # Mesmo sinal do precedente `_push_sem_cotacao`, mas aquele é fail-closed;
+        # aqui a falha só aparece no obslog (261211-nex, revisão).
+        obslog.log("agent", f"push não-executado: dedupe falhou ({type(exc).__name__}); enviando mesmo assim",
+                   level="warn", uid=uid)
+    return True
+
+
 async def push_eventos_executados(conn, uid, res, notify_push) -> int:
     """Funil ÚNICO de push das execuções de um ciclo (quick 261209-psh, A6).
 
@@ -115,25 +151,45 @@ async def push_eventos_executados(conn, uid, res, notify_push) -> int:
     `kind == "buy"` (execução). O modo vem do próprio retorno do ciclo.
     260824-kc2: gate por CLASSE antes do envio — o evento já foi persistido por
     `run_cycle_for`, desligar a classe silencia a interrupção, nunca o rastro.
-    Classe silenciada não é falha. Devolve quantos envios foram tentados."""
-    if not uid or notify_push is None or not (res or {}).get("executed"):
+    Classe silenciada não é falha. Devolve quantos envios foram tentados.
+
+    261211-nex (decisão do Alex, 2026-12-11): marco atingido e barrado por guarda
+    (teto diário, teto por operação, lastro) passa a gerar push, porque o alerta
+    local do iPhone calou (261210-sil) quando o servidor executa. Eventos com
+    `naoExecutado` saem mesmo com `executed == 0`, 1x por (ticker, tipo, motivo)
+    por dia BRT por usuário, na classe `protecao`. Eventos `buy` seguem só com
+    execução."""
+    if not uid or notify_push is None:
+        return 0
+    executou = bool((res or {}).get("executed"))
+    if not executou and not tem_marco_nao_executado(res):
         return 0
     from . import push  # import local: sem ciclo de import
     _modo = "operador" if res.get("appMode") == "operador" else "educacional"
     _prefs = push.prefs_for(conn, uid)
     n = 0
     for e in res.get("events") or []:
-        if e.get("kind") != "buy":
+        ne = e.get("naoExecutado") if isinstance(e.get("naoExecutado"), dict) else None
+        if ne is not None:
+            _tipo = "alvo" if ne.get("tipo") == "alvo" else "stop"
+            _tag = f"{_tipo}-nao-executado"
+            _tk = str(ne.get("t") or e.get("t") or "")
+        elif executou and e.get("kind") == "buy":
+            _tag = e.get("tag")
+            _tk = str(e.get("t") or "")
+        else:
             continue
-        _classe = push.classe_do_evento(e.get("tag"))
+        _classe = push.classe_do_evento(_tag)
         if _classe and not (_prefs or {}).get(_classe, True):
+            continue  # classe desligada: não marca o dedupe (religar no dia avisa; vale p/ teto_diario/teto_operacao — lastro é 1x/dia na fonte)
+        if ne is not None and not _reservar_push_nao_executado(conn, uid, f"{_tk}|{_tipo}|{ne.get('motivo')}"):
             continue
-        _tk = str(e.get("t") or "")
         _extra = {"kind": "operador"}
         if _TICKER_PUSH_RE.match(_tk):
             _extra["t"] = _tk
-        await _avisar(notify_push, uid, skill_ref.push_titulo(_modo, e.get("tag"), _tk),
-                      skill_ref.push_corpo(_modo, e.get("tag"), e, e["text"]), _extra)
+        _corpo = (skill_ref.push_corpo_nao_executado(_modo, _tipo, ne.get("motivo"), ne, fallback=e.get("text", ""))
+                  if ne is not None else skill_ref.push_corpo(_modo, e.get("tag"), e, e["text"]))
+        await _avisar(notify_push, uid, skill_ref.push_titulo(_modo, _tag, _tk), _corpo, _extra)
         n += 1
     return n
 
@@ -1139,13 +1195,15 @@ def _avisar_fora_pregao(conn, scope, par: dict, app_mode, positions, quotes_data
     return novos
 
 
-def _avisar_lastro_travado(conn, scope, ticker: str, texto: str) -> list:
+def _avisar_lastro_travado(conn, scope, ticker: str, texto: str, tipo: str | None = None) -> list:
     """Aviso de Diário (kind "warn", SEM `tag`: o push só olha "buy") de posição
     100% travada como lastro com stop/alvo atingido — 1x por (ticker, dia BRT),
     kv `avisoLastroTravado` no mesmo formato de `avisoForaPregao`. Dedupe é
-    best-effort: falha de kv no máximo repete o aviso (quick 261021-spd)."""
+    best-effort: falha de kv no máximo repete o aviso (quick 261021-spd).
+    261211-nex: com `tipo` ("stop"/"alvo") a chave inclui o marco, para o segundo
+    marco do dia (whipsaw) não ser engolido; sem `tipo`, chave antiga."""
     hoje = _today()
-    chave = "lastro:" + ticker
+    chave = "lastro:" + ticker + (":" + tipo if tipo else "")
     try:
         estado = db.kv_get(conn, "avisoLastroTravado", None, user_id=scope)
     except Exception:  # noqa: BLE001
@@ -1433,20 +1491,39 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             # por posição/dia e segue o laço — sem rejeição, sem consumir teto.
             livre = store.qty_livre(pos)
             if livre <= 0:
-                events.extend(_avisar_lastro_travado(
+                # 261211-nex (decisão do Alex, 2026-12-11): com o servidor ligado, o
+                # aviso do dia leva `naoExecutado` (o funil manda o push).
+                _tipo_ne = "stop" if breach_stop else "alvo"
+                for _ev_l in _avisar_lastro_travado(
                     conn, scope, pos["t"],
                     f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda foi feita porque "
                     f"{pos.get('qtyTravada')} ação(ões) estão travadas como lastro de uma CALL "
                     f"coberta aberta — recompre a call para liberar. Nada foi debitado do teto "
-                    f"diário de operações. Este aviso aparece uma vez por dia."))
+                    f"diário de operações. Este aviso aparece uma vez por dia.", _tipo_ne):
+                    if ag.get("serverEnabled"):
+                        _ev_l["naoExecutado"] = _marco_nao_executado(
+                            _tipo_ne, "lastro", pos["t"], price, None, q.get("source"))
+                    events.append(_ev_l)
                 continue
             if _ops_today(ag) + executed >= par["maxOpsDia"]:
-                events.append({"time": _now_str(), "kind": "warn",
-                               "text": f"Teto diário de operações atingido ({par['maxOpsDia']}). {pos['t']} com {motivo} ficou registrado, sem execução."})
+                # 261211-nex: marca o evento para o funil de push (só com serverEnabled);
+                # o `text` segue byte-idêntico.
+                _ev_t = {"time": _now_str(), "kind": "warn",
+                         "text": f"Teto diário de operações atingido ({par['maxOpsDia']}). {pos['t']} com {motivo} ficou registrado, sem execução."}
+                if ag.get("serverEnabled"):
+                    _ev_t["naoExecutado"] = _marco_nao_executado(
+                        "stop" if breach_stop else "alvo", "teto_diario", pos["t"], price,
+                        par["maxOpsDia"], q.get("source"))
+                events.append(_ev_t)
                 continue
             if par["maxValorOp"] > 0 and valor_op > par["maxValorOp"]:
-                events.append({"time": _now_str(), "kind": "warn",
-                               "text": f"Teto por operação (R$ {skill_ref.num_br(par['maxValorOp'])}) excedido em {pos['t']} (R$ {skill_ref.num_br(valor_op)}). Registrado, sem execução."})
+                _ev_t = {"time": _now_str(), "kind": "warn",
+                         "text": f"Teto por operação (R$ {skill_ref.num_br(par['maxValorOp'])}) excedido em {pos['t']} (R$ {skill_ref.num_br(valor_op)}). Registrado, sem execução."}
+                if ag.get("serverEnabled"):
+                    _ev_t["naoExecutado"] = _marco_nao_executado(
+                        "stop" if breach_stop else "alvo", "teto_operacao", pos["t"], price,
+                        par["maxValorOp"], q.get("source"))
+                events.append(_ev_t)
                 continue
             # 260824-i45 (item 3): o `pnl` vem do RETORNO de `store.sell`
             # (`store.py:650`), o motor determinístico — recompor
@@ -1489,10 +1566,16 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                 else:
                     _motivo_nao = ("o motor recusou a venda — as ações estão travadas como "
                                    "lastro de uma CALL coberta aberta")
-                events.append({"time": _now_str(), "kind": "warn", "t": pos["t"],
-                               "text": (f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda "
-                                        f"foi feita porque {_motivo_nao}. Nada foi debitado do "
-                                        f"teto diário de operações.")})
+                _ev_p = {"time": _now_str(), "kind": "warn", "t": pos["t"],
+                         "text": (f"{pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}): nenhuma venda "
+                                  f"foi feita porque {_motivo_nao}. Nada foi debitado do "
+                                  f"teto diário de operações.")}
+                # 261211-nex: só o recusa-por-lastro do motor é marco barrado; posição
+                # que sumiu (`_ainda is None`) não é falha de guarda.
+                if _ainda is not None and ag.get("serverEnabled"):
+                    _ev_p["naoExecutado"] = _marco_nao_executado(
+                        "stop" if breach_stop else "alvo", "lastro", pos["t"], price, None, q.get("source"))
+                events.append(_ev_p)
                 continue
             executed += 1
             _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)

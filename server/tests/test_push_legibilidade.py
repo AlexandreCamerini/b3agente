@@ -23,7 +23,8 @@ TITULO_MAX, CORPO_MAX = 40, 110
 
 # ------------------------------------------------------------------ B1 ------
 @pytest.mark.parametrize("modo", ["operador", "educacional"])
-@pytest.mark.parametrize("tag", ["stop", "alvo", "entrada-auto", "pendente-executada", "pendente-cancelada"])
+@pytest.mark.parametrize("tag", ["stop", "alvo", "entrada-auto", "pendente-executada", "pendente-cancelada",
+                                 "stop-nao-executado", "alvo-nao-executado"])  # 261211-nex
 def test_titulos_das_ordens_cabem_e_dizem_simulado(modo, tag):
     # ticker mais longo plausível: 6 caracteres (ex.: BOVA11)
     t = skill_ref.push_titulo(modo, tag, "BOVA11")

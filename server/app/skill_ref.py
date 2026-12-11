@@ -302,6 +302,8 @@ PUSH_TITULOS = {
         "entrada-auto": "ENTRADA automática (simulada) · {t}",
         "pendente-executada": "Pendente executada (simulada) · {t}",
         "pendente-cancelada": "Pendente cancelada (simulada) · {t}",
+        "stop-nao-executado": "STOP não executado (simulado) · {t}",
+        "alvo-nao-executado": "ALVO não executado (simulado) · {t}",
         "generico": "Operador Boris+ (simulado)",
     },
     "educacional": {
@@ -310,6 +312,8 @@ PUSH_TITULOS = {
         "entrada-auto": "Entrada simulada · {t}",
         "pendente-executada": "Pendente executada (simulada) · {t}",
         "pendente-cancelada": "Pendente cancelada (simulada) · {t}",
+        "stop-nao-executado": "Stop sem venda (simulado) · {t}",
+        "alvo-nao-executado": "Alvo sem venda (simulado) · {t}",
         "generico": "Agente Boris+ (simulado)",
     },
 }
@@ -388,6 +392,49 @@ def push_corpo(modo: str, tag: str, dados: dict, fallback: str = "") -> str:
             "qty": str(int(dados["qty"])) if "{qty}" in frase else "",
             "pct": f"{float(dados['pctCaixa']):.0f}" if "{pct}" in frase else "",
         }
+    except (KeyError, TypeError, ValueError):
+        return cortar_push(fallback)
+    for k, v in vals.items():
+        frase = frase.replace("{" + k + "}", v)
+    return cortar_push(frase)
+
+
+# 261211-nex (decisão do Alex, 2026-12-11): corpo do push de marco ATINGIDO e
+# NÃO executado (teto diário, teto por operação, lastro de CALL coberta). Dict
+# próprio — `push_corpo` não muda. Só vocabulário de simulação, sem verbo de
+# ordem. `{marco}` = "stop"/"alvo". O número é ROTULADO como cotação do ciclo:
+# "Stop a R$ X" lia como o nível do stop, e num gap X fica abaixo dele (revisão
+# da quick). Teto diário em "(N)", como no Diário, sem plural quebrado com N=1.
+PUSH_CORPOS_NAO_EXECUTADO = {
+    "operador": {
+        "teto_diario": "Cotação {preco} atingiu o {marco}. Venda simulada não feita: o teto diário de operações ({limite}) já foi usado.",
+        "teto_operacao": "Cotação {preco} atingiu o {marco}. Venda simulada não feita: a operação passa do teto de {limite}.",
+        "lastro": "Cotação {preco} atingiu o {marco}. Venda simulada não feita: ações travadas como lastro de CALL coberta.",
+    },
+    "educacional": {
+        "teto_diario": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: o teto diário de operações ({limite}) já foi usado.",
+        "teto_operacao": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: a operação passa do teto de {limite}.",
+        "lastro": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: ações travadas como lastro de CALL coberta.",
+    },
+}
+
+
+def push_corpo_nao_executado(modo: str, tipo: str, motivo: str, dados: dict, fallback: str = "") -> str:
+    """Corpo do push de marco atingido e não executado (≤110, pt-BR).
+
+    Degradação definida: modo desconhecido → educacional; motivo sem frase ou
+    qualquer dado ausente/inválido → `fallback` cortado. Nunca placeholder cru."""
+    modo = modo if modo in PUSH_CORPOS_NAO_EXECUTADO else "educacional"
+    frase = PUSH_CORPOS_NAO_EXECUTADO[modo].get(motivo or "")
+    dados = dados or {}
+    try:
+        if not frase:
+            return cortar_push(fallback)
+        marco = "stop" if tipo == "stop" else "alvo"
+        vals = {"marco": marco, "preco": _brl(float(dados["preco"]))}
+        if "{limite}" in frase:
+            lim = dados["limite"]
+            vals["limite"] = str(int(lim)) if motivo == "teto_diario" else _brl(float(lim))
     except (KeyError, TypeError, ValueError):
         return cortar_push(fallback)
     for k, v in vals.items():
