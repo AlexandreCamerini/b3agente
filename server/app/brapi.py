@@ -18,6 +18,7 @@ import time
 
 import httpx
 
+from . import frescor
 from .tickers import normalize_ticker
 from .yahoo import INTRADAY_INTERVALS
 
@@ -200,6 +201,9 @@ def _map_quote(r: dict) -> dict:
         "change": change,
         "previousClose": prev,
         "currency": r.get("currency", "BRL"),
+        # 261211-psj (2026-12-11): carimbo da cotação (epoch) retido de forma
+        # ADITIVA para o frescor; ISO sem fuso/ausente vira None (fail-closed).
+        "asOf": frescor.carimbo_epoch(r.get("regularMarketTime")),
     }
 
 

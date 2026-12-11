@@ -8,6 +8,7 @@ import time
 
 import httpx
 
+from . import frescor
 from .catalog import yahoo_symbol
 
 
@@ -112,6 +113,8 @@ def _map_quote_row(row: dict) -> dict:
         "change": change,
         "previousClose": prev,
         "currency": row.get("currency", "BRL"),
+        # 261211-psj (2026-12-11): carimbo (epoch) retido, aditivo, p/ frescor.
+        "asOf": frescor.carimbo_epoch(row.get("regularMarketTime")),
     }
 
 
@@ -136,7 +139,8 @@ async def _quote_chart(client: httpx.AsyncClient, ticker: str) -> dict:
     price = meta.get("regularMarketPrice")
     prev = meta.get("chartPreviousClose", meta.get("previousClose"))
     change = (price - prev) / prev * 100 if price is not None and prev else 0
-    return {"t": ticker, "price": price, "change": change, "previousClose": prev, "currency": meta.get("currency", "BRL")}
+    return {"t": ticker, "price": price, "change": change, "previousClose": prev, "currency": meta.get("currency", "BRL"),
+            "asOf": frescor.carimbo_epoch(meta.get("regularMarketTime"))}
 
 
 async def get_quotes(tickers: list) -> dict:
