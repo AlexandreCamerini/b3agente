@@ -1,0 +1,32 @@
+sinais alta: 23316 · tickers com candle: 66 · desde início
+fill          trail      custo |             A10             A60              F2               B               C             D14
+real/real     maxima      0.2% |   -0.099(-11.9)   -0.087(-10.9)   -0.029( -2.7)   -0.085( -7.4)   -0.092( -9.8)   -0.073( -7.7)
+  A10  n=14174 expR=-0.099 t=-11.91 acerto=47.2% PF=0.79 ganhoMéd=+0.78R perdaMéd=-0.88R
+       mot:alvo               n= 4909 expR=+0.939 soma=+4611R
+       mot:stop_inicial       n= 5201 expR=-1.116 soma=-5804R
+       mot:tempo              n= 4064 expR=-0.053 soma=-215R
+  A60  n=18957 expR=-0.087 t=-10.86 acerto=49.3% PF=0.84 ganhoMéd=+0.95R perdaMéd=-1.09R
+       mot:alvo               n= 9229 expR=+0.953 soma=+8794R
+       mot:stop_inicial       n= 9358 expR=-1.115 soma=-10432R
+       mot:tempo              n=  370 expR=-0.046 soma=-17R
+  F2   n=18957 expR=-0.029 t=-2.70 acerto=36.6% PF=0.96 ganhoMéd=+1.82R perdaMéd=-1.10R
+       mot:alvo               n= 6207 expR=+1.952 soma=+12118R
+       mot:stop_inicial       n=11677 expR=-1.122 soma=-13098R
+       mot:tempo              n= 1073 expR=+0.394 soma=+423R
+  B    n=18957 expR=-0.085 t=-7.36 acerto=32.8% PF=0.85 ganhoMéd=+1.45R perdaMéd=-0.83R
+       mot:breakeven          n=   82 expR=-0.099 soma=-8R
+       mot:stop_inicial       n= 5023 expR=-1.138 soma=-5718R
+       mot:tempo              n=  321 expR=+1.148 soma=+368R
+       mot:trailing           n=13531 expR=+0.276 soma=+3740R
+  C    n=18957 expR=-0.092 t=-9.82 acerto=33.1% PF=0.83 ganhoMéd=+1.39R perdaMéd=-0.82R
+       mot:alvo               n= 3804 expR=+2.027 soma=+7712R
+       mot:breakeven          n=   82 expR=-0.099 soma=-8R
+       mot:stop_inicial       n= 5023 expR=-1.138 soma=-5718R
+       mot:tempo              n=  224 expR=+0.315 soma=+71R
+       mot:trailing           n= 9824 expR=-0.387 soma=-3800R
+  D14  n=18957 expR=-0.073 t=-7.68 acerto=37.9% PF=0.87 ganhoMéd=+1.33R perdaMéd=-0.93R
+       mot:alvo               n= 4260 expR=+1.957 soma=+8338R
+       mot:breakeven          n= 1918 expR=-0.157 soma=-301R
+       mot:stop_inicial       n= 9370 expR=-1.115 soma=-10445R
+       mot:tempo              n=  506 expR=+0.225 soma=+114R
+       mot:trailing           n= 2903 expR=+0.315 soma=+913R
