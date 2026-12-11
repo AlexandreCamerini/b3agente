@@ -3,8 +3,10 @@
 Objetivo: todos os eventos relevantes do servidor (requests, lentidão, auth,
 scan, LLM, push, cache, erros) num formato ÚNICO, com dois destinos:
 
-  1. stdout (logging) — aparece nos logs do Railway como sempre, agora com
-     timestamp, nível e categoria padronizados:  [b3][cat] mensagem
+  1. stdout (logging) — aparece nos logs do Railway. No Railway sai como JSON
+     de uma linha com `message` e `level` (debug/info/warn/error), o formato
+     de log estruturado que o painel reconhece; local sai em texto. A
+     mensagem mantém o padrão  [b3][cat] mensagem  nos dois formatos.
   2. ring buffer em memória (cap 1000) — consultável em GET /api/obs/logs,
      alimenta a tela Perfil → Observabilidade sem depender do painel do Railway.
 
@@ -13,7 +15,10 @@ derrubar o fluxo que está observando. Testável offline (mini-runner no fim).
 """
 from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
+import json
 import logging
+import os
+import sys
 import threading
 import time
 
@@ -29,13 +34,125 @@ _boot_at = time.time()
 # derrubar quem observa).
 BRT = timezone(timedelta(hours=-3))
 
+# A-01 (backlog 2026-12-10): o StreamHandler() sem argumento escrevia em
+# STDERR, e o Railway marca toda linha de stderr como `error` — o painel
+# mostrava 100% dos logs como erro e o filtro/alerta por severidade era
+# inútil. O uvicorn tem o mesmo defeito: o logger `uvicorn.error` (que, apesar
+# do nome, emite o INFO de startup) vai para stderr pela config padrão.
+# Agora tudo sai em STDOUT e, no Railway, como JSON de uma linha com `level`
+# (doc: docs.railway.com/observability/logs#structured-logs). O nível vem do
+# registro, não do stream.
+_RAILWAY_LEVEL = {
+    logging.DEBUG: "debug",
+    logging.INFO: "info",
+    logging.WARNING: "warn",
+    logging.ERROR: "error",
+    logging.CRITICAL: "error",
+}
+_RESERVADOS = {"message", "level", "logger", "cat", "exc"}
+
+
+def railway_level(levelno: int) -> str:
+    """Nível do registro -> nível que o Railway reconhece."""
+    if levelno >= logging.ERROR:
+        return "error"
+    if levelno >= logging.WARNING:
+        return "warn"
+    if levelno >= logging.INFO:
+        return "info"
+    return "debug"
+
+
+class JsonLinhaFormatter(logging.Formatter):
+    """Uma linha JSON por registro: `message` + `level` (+ logger, cat, extras
+    k=v do `log()` como atributos consultáveis com @chave=valor no Railway)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        try:
+            out = {
+                "message": record.getMessage(),
+                "level": railway_level(record.levelno),
+                "logger": record.name,
+            }
+            cat = getattr(record, "b3_cat", None)
+            if cat:
+                out["cat"] = cat
+            for k, v in (getattr(record, "b3_extra", None) or {}).items():
+                out[k if k not in _RESERVADOS else "x_" + k] = v
+            if record.exc_info:
+                out["exc"] = self.formatException(record.exc_info)
+            return json.dumps(out, ensure_ascii=False, default=str)
+        except Exception:  # noqa: BLE001 — formatter não pode derrubar o log
+            return json.dumps({"message": str(getattr(record, "msg", "")), "level": "error",
+                               "logger": "b3.obslog", "x_formatter": "falhou"})
+
+
+_FMT_TEXTO = logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+
+
+def formato_log(env=None) -> str:
+    """'json' ou 'texto'. B3_LOG_FORMAT manda; sem ele, JSON quando roda no
+    Railway (variável RAILWAY_ENVIRONMENT* presente), texto no Mac/CI."""
+    env = os.environ if env is None else env
+    escolha = (env.get("B3_LOG_FORMAT") or "").strip().lower()
+    if escolha in ("json", "texto"):
+        return escolha
+    if env.get("RAILWAY_ENVIRONMENT_NAME") or env.get("RAILWAY_ENVIRONMENT"):
+        return "json"
+    return "texto"
+
+
+class _StdoutHandler(logging.StreamHandler):
+    """StreamHandler que resolve `sys.stdout` a cada emissão (pytest e o
+    reloader trocam o sys.stdout depois do import; um stream preso no import
+    viraria 'I/O operation on closed file')."""
+
+    def __init__(self):
+        super().__init__(sys.stdout)
+
+    @property
+    def stream(self):
+        return sys.stdout
+
+    @stream.setter
+    def stream(self, _valor):
+        pass
+
+
+def novo_handler(stream=None, formato: str = None) -> logging.Handler:
+    """Handler de STDOUT com o formatter certo. Marcado para não duplicar."""
+    h = _StdoutHandler() if stream is None else logging.StreamHandler(stream)
+    h.setFormatter(JsonLinhaFormatter() if (formato or formato_log()) == "json" else _FMT_TEXTO)
+    h._b3_obslog = True  # type: ignore[attr-defined]
+    return h
+
+
+def configurar_logging(stream=None, formato: str = None) -> None:
+    """Instala o handler de stdout em `b3`, nos loggers do uvicorn e no root
+    (WARNING+ de bibliotecas, que sem handler caíam no lastResort em stderr).
+    Idempotente. Roda no import: o uvicorn aplica a config dele ANTES de
+    importar o app, então este passo substitui os handlers de stderr dele."""
+    try:
+        b3 = logging.getLogger("b3")
+        b3.handlers = [novo_handler(stream, formato)]
+        b3.setLevel(logging.INFO)
+        b3.propagate = False
+        # `uvicorn.error` propaga para `uvicorn`; `uvicorn.access` não propaga.
+        for nome in ("uvicorn", "uvicorn.access"):
+            lg = logging.getLogger(nome)
+            if lg.handlers:
+                lg.handlers = [novo_handler(stream, formato)]
+        root = logging.getLogger()
+        root.handlers = [h for h in root.handlers if not getattr(h, "_b3_obslog", False)]
+        rh = novo_handler(stream, formato)
+        rh.setLevel(logging.WARNING)
+        root.addHandler(rh)
+    except Exception:  # noqa: BLE001 — log nunca quebra o import do app
+        pass
+
+
 _logger = logging.getLogger("b3")
-if not _logger.handlers:
-    _h = logging.StreamHandler()
-    _h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
-    _logger.addHandler(_h)
-    _logger.setLevel(logging.INFO)
-    _logger.propagate = False
+configurar_logging()
 
 _LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warn": logging.WARNING, "error": logging.ERROR}
 
@@ -58,7 +175,8 @@ def log(cat: str, msg: str, level: str = "info", **extra) -> None:
             _buffer.append(entry)
             _counters[entry["cat"] + ":" + lv] += 1
         suffix = (" " + " ".join(f"{k}={v}" for k, v in (entry.get("extra") or {}).items())) if extra else ""
-        _logger.log(_LEVELS[lv], "[b3][%s] %s%s", entry["cat"], entry["msg"], suffix)
+        _logger.log(_LEVELS[lv], "[b3][%s] %s%s", entry["cat"], entry["msg"], suffix,
+                    extra={"b3_cat": entry["cat"], "b3_extra": entry.get("extra") or {}})
     except Exception:  # noqa: BLE001 — log nunca quebra o chamador
         pass
 
