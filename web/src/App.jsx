@@ -79,6 +79,7 @@ import { AiNote, SUBLINHADO, SetorAlvo, ConceitoSheet } from "./entendimento.jsx
 import { DiaNaBolsaCard, FaixaDecisao } from "./diaNaBolsa.jsx";
 import { estadoOperadorIA } from "./operadorIA.js";
 import { protecaoSemOperador, protecaoSemOperadorDoEstado } from "./operadorIA.js";   // 261209-psh (A8)
+import { servidorExecutaMarco } from "./operadorIA.js";   // 261210-sil: alerta local cala quando o servidor executa
 // Fase 38 (38-03): ponte kb×conceito — helper puro que valida o catálogo da
 // KB buscado abaixo (ConceitoSheet importa o outro helper, verbeteDoCatalogo).
 // Fase 38 (38-04, KB-01): filtrarVerbetes/agruparPorFamilia — filtros puros
@@ -11029,17 +11030,26 @@ export default function App() {
     // teria sido criada.
     const pregaoAberto = !!(mercado && !mercado.erro && mercado.aberto);
     if (!pregaoAberto) return;
+    // 261210-sil: com o Operador no servidor executando aquele marco, o alerta
+    // local fica em silêncio — o push do servidor (pós-execução) é a fonte da
+    // verdade. Antes o Operador recebia "Execute a saída na corretora" e a
+    // ordem simulada não saía (princípio 2). O `armado` continua sendo
+    // atualizado, para não represar um aviso se o servidor for desligado.
+    // Sem dep nova: `appMode` deriva de `data` e o efeito roda a cada `quotes`.
+    const ctxSrv = { agent: data.agent, logado: !!(authUser && authUser.id), operador: appMode === "operador" };
+    const calaStop = servidorExecutaMarco({ ...ctxSrv, tipo: "stop" });
+    const calaAlvo = servidorExecutaMarco({ ...ctxSrv, tipo: "alvo" });
     for (const p of (data.positions || [])) {
       const q = quotes[p.t];
       if (!q || q.price == null) continue;
       const st = notifRef.current[p.t] || (notifRef.current[p.t] = { stopArmed: true, alvoArmed: true, varKey: "" });
       // FASE 8B (B4): título e corpo na VOZ do modo (professor × mesa)
       if (n.stop !== false && p.stop != null) {
-        if (q.price <= p.stop && st.stopArmed) { notify.notifyIfEnabled(n, "stop", cp.notifStopTitulo(p.t), cp.notifStopCorpo(p.t, price(q.price), price(p.stop))); st.stopArmed = false; }
+        if (q.price <= p.stop && st.stopArmed) { if (!calaStop) notify.notifyIfEnabled(n, "stop", cp.notifStopTitulo(p.t), cp.notifStopCorpo(p.t, price(q.price), price(p.stop))); st.stopArmed = false; }
         else if (q.price > p.stop) st.stopArmed = true;
       }
       if (n.alvo !== false && p.alvo != null) {
-        if (q.price >= p.alvo && st.alvoArmed) { notify.notifyIfEnabled(n, "alvo", cp.notifAlvoTitulo(p.t), cp.notifAlvoCorpo(p.t, price(q.price), price(p.alvo))); st.alvoArmed = false; }
+        if (q.price >= p.alvo && st.alvoArmed) { if (!calaAlvo) notify.notifyIfEnabled(n, "alvo", cp.notifAlvoTitulo(p.t), cp.notifAlvoCorpo(p.t, price(q.price), price(p.alvo))); st.alvoArmed = false; }
         else if (q.price < p.alvo) st.alvoArmed = true;
       }
       if (n.variacao !== false && q.change != null && Math.abs(q.change) >= 5) {

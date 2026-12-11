@@ -32,3 +32,24 @@ export function protecaoSemOperador({ agent, positions, logado } = {}) {
 export function protecaoSemOperadorDoEstado(data, logado) {
   return protecaoSemOperador({ agent: data && data.agent, positions: data && data.positions, logado });
 }
+
+// Quick 261210-sil (relato do Alex, 2026-12-10): o alerta LOCAL de stop/alvo
+// (watcher do App.jsx) dizia "Execute a saída na corretora" no Operador mesmo
+// com o agente do servidor encarregado de executar — contradiz o princípio 2
+// e compete com o push do servidor (que só sai DEPOIS de executar,
+// agent.py `push_eventos_executados`). Decisão do Alex: com o Operador no servidor
+// ligado em "executar" e a regra daquele marco ligada, o alerta local daquele
+// marco fica em silêncio; o push do servidor é a fonte da verdade.
+// Espelha `agent.agent_params` (trava de modo: fora do Operador é sempre
+// "sinalizar"; mode ausente cai em `autonomous`) e as regras com default true.
+// `tipo` = "stop" | "alvo". Sem conta não há servidor executando → false.
+export function servidorExecutaMarco({ agent, logado, operador, tipo } = {}) {
+  if (!logado || !operador || !agent || typeof agent !== "object" || !agent.serverEnabled) return false;
+  const bruto = agent.mode === "executar" || agent.mode === "sinalizar"
+    ? agent.mode : (agent.autonomous ? "executar" : "sinalizar");
+  if (bruto !== "executar") return false;
+  const rules = (agent.rules && typeof agent.rules === "object") ? agent.rules : {};
+  if (tipo === "stop") return rules.stop !== false;
+  if (tipo === "alvo") return rules.alvo !== false;
+  return false;
+}
