@@ -113,3 +113,13 @@ como dependência a considerar em paralelo, fora da v2.
    avisos de stop/alvo.
 5. [ ] Teste de guardião: nenhuma posição de opção passa de `expiration` sem
    gerar entrada de `history` com `motivo: "vencimento"`.
+
+## Adendo 2026-12-11 (quick 261211-psj)
+
+Refina a regra "se `hoje >= expiration`, liquida", sem reescrever o corpo acima.
+
+- **Horário.** No PRÓPRIO dia do vencimento a liquidação só ocorre a partir de `pregao.FECHAMENTO` (16:55). Vencimento passado liquida como antes. Antes disso o contrato ainda negocia e o spot disponível às 10:00 era o da véspera: o sistema chegou a registrar "COMPRA a R$ 0,00".
+- **Preço de referência.** O intrínseco usa o FECHAMENTO DIÁRIO do ativo-objeto na data do vencimento (candle do `snapshot_getter`, mesmo STU e `candle_cache` do trailing — nenhuma fonte nova, ADR-020), e não o `underlyingPrice` da cadeia. O servidor não roda depois de 16:55, então a liquidação acontece no 1º ciclo do pregão seguinte, quando o `underlyingPrice` já é o spot do dia seguinte. A referência viaja no evento (`referencia`).
+- **Fail-closed.** Sem o candle do vencimento nada é liquidado; o Diário avisa 1x/dia e o ciclo tenta de novo. ADR-004 (`providerStatus == "ok"`) preservado.
+- **Pendente.** O `_bump_ops` do vencimento (consome o `maxOpsDia`) foi MANTIDO; remover exige decisão do Alex sobre o D2 de `docs/plano-operador-entrada-e-modos.md`.
+- A semântica completa fica para o ADR-028 (futuro).

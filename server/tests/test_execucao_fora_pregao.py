@@ -273,6 +273,15 @@ def _getter(payloads, chamadas):
     return g
 
 
+def _snap(close=41.0, data=SEXTA_VENC):
+    """261211-psj (2026-12-11): `snapshot_getter` fake — candle diário do
+    vencimento. O vencimento passou a usar o FECHAMENTO DIÁRIO do ativo-objeto,
+    não o `underlyingPrice` da cadeia (R7)."""
+    async def g(underlying):
+        return {"candles": [{"date": data, "open": close, "high": close, "low": close, "close": close}]}
+    return g
+
+
 def _legado(id_="PETRH380", expiration=SEXTA_VENC, stop=None, alvo=None, underlying="PETR4"):
     return {"id": id_, "underlying": underlying, "optionType": "call", "strike": 38.0,
             "expiration": expiration, "qty": 100, "avg": 1.0, "stop": stop, "alvo": alvo}
@@ -317,8 +326,11 @@ def test_v1_v2_vencimento_lastreado_liquida_fora_do_pregao(monkeypatch, instante
         liquidadas.append((id_, spot))
         return original(conn, id_, spot, **kw)
     monkeypatch.setattr(store, "liquidar_lastreada_vencida", espiao)
-    g = _getter({("PETR4", SEXTA_VENC): _payload("PETR4", SEXTA_VENC, "PETRG380", 3.0, 41.0)}, chamadas)
-    r = _run(c, {}, option_quotes_getter=g)
+    # 261211-psj (2026-12-11): o spot da cadeia agora DIVERGE (99,0) de propósito: a
+    # liquidação usa o fechamento do candle de SEXTA_VENC (41,0), não o spot. Guardião
+    # mantido; a fonte do preço é que mudou (R7).
+    g = _getter({("PETR4", SEXTA_VENC): _payload("PETR4", SEXTA_VENC, "PETRG380", 3.0, 99.0)}, chamadas)
+    r = _run(c, {}, option_quotes_getter=g, snapshot_getter=_snap(41.0))
     assert liquidadas == [("PETRG380", 41.0)]
     assert store.get(c, "optionPositions", user_id="u1") == []
     pos = next(p for p in store.get(c, "positions", user_id="u1") if p["t"] == "PETR4")
@@ -332,15 +344,21 @@ def test_v3_vencimento_legado_liquida_pelo_intrinseco_no_sabado(monkeypatch):
     c = _conn()
     _seed(c, opts=[_legado()])
     chamadas = []
-    g = _getter({("PETR4", SEXTA_VENC): _payload("PETR4", SEXTA_VENC, "PETRH380", 3.0, 41.0)}, chamadas)
-    r = _run(c, {"PETR4": 40.0}, option_quotes_getter=g)
+    # 261211-psj (2026-12-11): spot da cadeia 99,0 vs candle de vencimento 41,0 —
+    # o intrínseco (3,0) sai do candle (R7), `price == 3.0` mantido.
+    g = _getter({("PETR4", SEXTA_VENC): _payload("PETR4", SEXTA_VENC, "PETRH380", 3.0, 99.0)}, chamadas)
+    r = _run(c, {"PETR4": 40.0}, option_quotes_getter=g, snapshot_getter=_snap(41.0))
     assert store.get(c, "optionPositions", user_id="u1") == []
     h = store.get(c, "history", user_id="u1")[0]
     assert h["motivo"] == "vencimento" and h["price"] == 3.0
     assert r["executed"] == 1
 
 
-def test_v4_nao_liquida_antes_da_abertura_do_dia_do_vencimento(monkeypatch):
+def test_v4_nao_liquida_antes_do_fechamento_do_dia_do_vencimento(monkeypatch):
+    # 261211-psj (2026-12-11): ex-`test_v4_nao_liquida_antes_da_abertura_do_dia_do_vencimento`.
+    # Guardião ATUALIZADO, não apagado: antes liquidava às 10:30 do dia do vencimento
+    # (spot da véspera -> "COMPRA a R$ 0,00" em produção). Agora só após
+    # `pregao.FECHAMENTO` (16:55); às 17:00 liquida pelo candle diário do vencimento.
     c = _conn()
     _seed(c, opts=[_legado()])
     chamadas = []
@@ -350,7 +368,10 @@ def test_v4_nao_liquida_antes_da_abertura_do_dia_do_vencimento(monkeypatch):
     assert r["executed"] == 0 and len(store.get(c, "optionPositions", user_id="u1")) == 1
     assert chamadas == []
     fixar_instante(monkeypatch, datetime(2026, 10, 16, 10, 30, tzinfo=BRT))
-    r = _run(c, {"PETR4": 40.0}, option_quotes_getter=g)
+    r = _run(c, {"PETR4": 40.0}, option_quotes_getter=g, snapshot_getter=_snap(41.0))
+    assert r["executed"] == 0 and len(store.get(c, "optionPositions", user_id="u1")) == 1  # 261211-psj
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 17, 0, tzinfo=BRT))
+    r = _run(c, {"PETR4": 40.0}, option_quotes_getter=g, snapshot_getter=_snap(41.0))
     assert r["executed"] == 1 and store.get(c, "optionPositions", user_id="u1") == []
 
 

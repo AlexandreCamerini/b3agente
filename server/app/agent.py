@@ -710,8 +710,61 @@ async def _option_quotes(option_quotes_getter, opts: list) -> dict:
     return out
 
 
+def vencimento_liquidavel(expiration: str, agora) -> bool:
+    """R7 (quick 261211-psj, 2026-12-11): a opção vencida já pode ser liquidada?
+    Vencimento passado: sim. NO DIA do vencimento: só a partir do FECHAMENTO do
+    pregão (`pregao.FECHAMENTO`, 16:55) — antes disso o contrato ainda negocia e
+    o único spot disponível é o da véspera. Vencimento futuro: não.
+
+    Incidente: o sistema registrou "COMPRA a R$ 0,00" às 10:00 do próprio dia do
+    vencimento, com o `underlyingPrice` da cadeia (fechamento da véspera)."""
+    from . import pregao as _pregao  # import local: pregao não importa agent
+    hoje = agora.date().isoformat()
+    exp = str(expiration)[:10]
+    if exp < hoje:
+        return True
+    if exp == hoje:
+        return (agora.hour, agora.minute) >= _pregao.FECHAMENTO
+    return False
+
+
+def fechamento_do_dia(candles, data: str):
+    """Fechamento (`close` numérico > 0) do candle diário com `date == data`,
+    senão None. Puro."""
+    for c in candles or []:
+        if isinstance(c, dict) and str(c.get("date"))[:10] == str(data)[:10]:
+            v = c.get("close")
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                return float(v)
+            return None
+    return None
+
+
+async def _fechamento_vencimento(snapshot_getter, underlying: str, expiration: str, cache: dict):
+    """Fechamento diário do ativo-objeto NA DATA DO VENCIMENTO, pelo
+    `snapshot_getter` do ciclo (produção: `main._snapshot_para_trailing` →
+    `technical_snapshot.get`, o mesmo STU/candle_cache — nenhuma fonte nova,
+    ADR-020). Fail-closed: sem getter, exceção, retorno vazio ou candle ausente
+    → None (quem chama NÃO liquida e tenta no próximo ciclo). Cache por
+    ativo-objeto dentro da chamada de `_avaliar_opcoes` (1 snapshot por ativo
+    por ciclo). Janela: o snapshot padrão cobre ~1 ano de pregões; opção vencida
+    há mais que isso nunca acha o candle e fica presa (avisa 1x/dia)."""
+    if snapshot_getter is None or not underlying:
+        return None
+    if underlying not in cache:
+        try:
+            snap = await snapshot_getter(underlying)
+        except Exception:  # noqa: BLE001 — falha do insumo = não liquida
+            snap = None
+        cache[underlying] = snap
+    snap = cache[underlying]
+    if not isinstance(snap, dict):
+        return None
+    return fechamento_do_dia(snap.get("candles"), expiration)
+
+
 async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: int, events: list,
-                           app_mode=None, somente_vencimento: bool = False) -> int:
+                           app_mode=None, somente_vencimento: bool = False, snapshot_getter=None) -> int:
     """Segunda passada do ciclo: `optionPositions`, separada da de `positions`
     porque a unidade (prêmio, não preço do ativo) e o terceiro motivo de saída
     (vencimento) não têm equivalente em ação. Retorna o `executed` atualizado.
@@ -725,18 +778,22 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
     forçado (Estudo explica, Operador registra — mesmo padrão de `skill_ref`)."""
     opts = store.get(conn, "optionPositions", user_id=scope) or []
     hoje = _today()
+    # R7 (261211-psj): UM relógio para filtro e liquidação (`fixar_instante` vale).
+    _agora = _agora_brt()
+    _cache_ref: dict = {}
     if somente_vencimento:
         # quick 261013-vai (2026-10-13): fora do pregão o ciclo só liquida
         # VENCIMENTO — evento de calendário, não ordem; nada de trailing/stop/
         # alvo. Filtra ANTES de consultar o provedor (sem vencida, zero cota
         # gasta). Dia do vencimento antes da abertura: pula — o pregão do
         # vencimento ainda não aconteceu e o spot disponível seria da véspera.
-        _agora = _agora_brt()
-        from . import pregao as _pregao  # import local: pregao não importa agent
+        #
+        # 261211-psj (2026-12-11, R7): o corte deixou de ser "antes da ABERTURA do dia
+        # do vencimento" e passou a ser `vencimento_liquidavel` — no próprio dia só
+        # depois do FECHAMENTO (16:55). Às 10:00 o spot disponível era o da véspera
+        # e o sistema registrou "COMPRA a R$ 0,00". Segue ANTES do provedor.
         opts = [p for p in opts
-                if p.get("expiration") and str(p["expiration"]) <= hoje
-                and not (str(p["expiration"]) == hoje
-                         and (_agora.hour, _agora.minute) < _pregao.ABERTURA)]
+                if p.get("expiration") and vencimento_liquidavel(str(p["expiration"]), _agora)]
     if not opts or option_quotes_getter is None:
         return executed
     quotes = await _option_quotes(option_quotes_getter, opts)
@@ -747,16 +804,42 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
         # para "sem cotação"; tenta de novo no próximo ciclo.
         if not payload or payload.get("providerStatus") != "ok":
             continue
-        spot = payload.get("underlyingPrice")
+        exp = pos.get("expiration")
+        venceu = bool(exp) and str(exp) <= hoje
+        liquidavel = venceu and vencimento_liquidavel(str(exp), _agora)
+        ref = None
+        if liquidavel:
+            # R7 (261211-psj, 2026-12-11): o preço de referência do intrínseco é o
+            # FECHAMENTO DIÁRIO do ativo-objeto na data do vencimento, NÃO o
+            # `underlyingPrice` da cadeia (que no 1º ciclo do pregão seguinte já é
+            # o spot do dia seguinte). O gate `providerStatus == "ok"` (ADR-004)
+            # segue acima. Sem o candle: NÃO liquida (fail-closed), avisa 1x/dia e
+            # tenta no próximo ciclo.
+            _und = (pos.get("lastro") or {}).get("t") if isinstance(pos.get("lastro"), dict) else None
+            _und = _und or pos.get("underlying")
+            ref = await _fechamento_vencimento(snapshot_getter, _und, str(exp), _cache_ref)
+            if ref is None:
+                _dd = "/".join(str(exp)[:10].split("-")[::-1][:2])
+                events.extend(_aviso_diario(
+                    conn, scope, "avisoVencimentoSemFechamento", "venc:" + str(pos.get("id")), _und or "",
+                    f"Vencimento de {pos.get('id')} ({_und}): o fechamento de {_dd} do ativo-objeto ainda não "
+                    f"está disponível. Nada foi liquidado; o sistema tenta de novo no próximo ciclo. "
+                    f"Este aviso aparece uma vez por dia."))
+                continue
+        _referencia = ({"tipo": "fechamento_diario", "data": str(exp)[:10], "preco": ref}
+                       if ref is not None else None)
 
         lastro = pos.get("lastro")
         if isinstance(lastro, dict):
-            if not (pos.get("expiration") and str(pos["expiration"]) <= hoje):
-                continue  # posição com lastro, vencimento no futuro — sem stop/alvo/trailing (D-1)
-            if not isinstance(spot, (int, float)):
-                continue  # sem cotação confiável — tenta de novo no próximo ciclo (ADR-004)
-            pnl = store.liquidar_lastreada_vencida(conn, pos["id"], float(spot), user_id=scope)
+            if not liquidavel:
+                continue  # lastreada: sem stop/alvo/trailing (D-1) — vence só no fechamento do vencimento (R7)
+            pnl = store.liquidar_lastreada_vencida(conn, pos["id"], float(ref), user_id=scope)
             executed += 1
+            # 261211-psj (D-11 do plano): MANTIDO o `_bump_ops` do vencimento. O plano
+            # propunha removê-lo (o vencimento é evento de calendário, e passou a rodar
+            # às 10:00 do dia seguinte, quando consome o teto de stop real), mas o D2 de
+            # docs/plano-operador-entrada-e-modos.md fala em "MESMO maxOpsDia" e a ordem
+            # foi não mudar decisão de produto — pendência para o Alex (ver SUMMARY).
             _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)
             _modo = "operador" if app_mode == "operador" else "educacional"
             underlying = lastro.get("t") or pos.get("underlying")
@@ -766,7 +849,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
                 texto = (f"Vencimento: put de proteção {pos['id']} ({underlying}) liquidada "
                          f"pelo intrínseco. Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
             else:
-                intrinseco = intrinseco_opcao(pos, float(spot))
+                intrinseco = intrinseco_opcao(pos, float(ref))
                 if intrinseco > 0:
                     texto = skill_ref.opcoes_lastreadas_txt(
                         _modo, "liquidacao_forcada", ticker=underlying, valor=skill_ref.num_br(intrinseco))
@@ -779,22 +862,22 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
             # tabela cairia no fail-open de `classe_do_evento` (T-14-16 exige
             # o contrário: nenhum evento de proteção escapa do consentimento).
             events.append({"time": _now_str(), "kind": "warn", "t": underlying,
-                           "tag": "protecao-opcao", "pnl": pnl, "text": texto})
+                           "tag": "protecao-opcao", "pnl": pnl, "text": texto,
+                           "referencia": _referencia})
             continue
 
         contrato = next((c for c in (payload.get("calls") or []) + (payload.get("puts") or [])
                           if c.get("contractSymbol") == pos.get("id")), None)
         price = contrato.get("lastPrice") if contrato else None
-        if pos.get("expiration") and str(pos["expiration"]) <= hoje:
-            if not isinstance(spot, (int, float)):
-                continue
-            intrinseco = intrinseco_opcao(pos, float(spot))
+        if liquidavel:
+            intrinseco = intrinseco_opcao(pos, float(ref))
             store.close_option_vencida(conn, pos["id"], intrinseco, user_id=scope)
             executed += 1
-            _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)
+            _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)  # ver nota 261211-psj acima
             events.append({"time": _now_str(), "kind": "warn",
                            "text": f"Vencimento: {pos['id']} ({pos.get('underlying')}) liquidado pelo "
-                                   f"intrínseco (R$ {skill_ref.num_br(intrinseco)}/ação)."})
+                                   f"intrínseco (R$ {skill_ref.num_br(intrinseco)}/ação).",
+                           "referencia": _referencia})
             continue
         if somente_vencimento:
             continue  # nunca entra em trailing/stop/alvo de opção fora do pregão
@@ -1378,7 +1461,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
         eventos = _avisar_fora_pregao(conn, scope, par, app_mode, positions, quotes_data,
                                       store.get(conn, "optionPositions", user_id=scope) or [])
         executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, 0, eventos,
-                                          app_mode=app_mode, somente_vencimento=True)
+                                          app_mode=app_mode, somente_vencimento=True,
+                                          snapshot_getter=snapshot_getter)
         if eventos:
             store.push_events(conn, eventos, user_id=scope)
             if scope:
@@ -1668,7 +1752,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                                     f"normalmente. Tento de novo no próximo ciclo.")})
             continue
     executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed, events,
-                                      app_mode=app_mode, somente_vencimento=False)
+                                      app_mode=app_mode, somente_vencimento=False,
+                                      snapshot_getter=snapshot_getter)
     # Fase B: entrada automática — DEPOIS da saída (stop/alvo) e das opções,
     # de propósito (não faz sentido abrir posição nova no mesmo ciclo em que
     # talvez feche outra do mesmo ticker). Early return interno cobre
