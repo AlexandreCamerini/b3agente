@@ -56,7 +56,9 @@ barrava a venda, o servidor só gravava um warn no Diário, sem push.
   - corretor.
 
   Resultado: 11 achados confirmados ou parciais. 4 foram corrigidos no código, a cópia foi corrigida pelo orquestrador e o resto está documentado abaixo.
-- **Suíte canônica** (`bash scripts/executar.sh --testes`): ainda rodando no momento do commit (backend em ~33%, sem falha até ali). O resultado final entra no próximo commit de docs.
+- **Suíte canônica** (`bash scripts/executar.sh --testes`): 
+  - Backend: 4260 passed, 5 skipped, 3 xfailed, 0 falhas (49:39). A linha de base era 4213 passed; os +47 são os 43 testes novos mais os 4 casos novos de legibilidade.
+  - Web: a metade web do script caiu no sandbox antes de rodar qualquer teste. O `mktemp -d` dele usa o temporário do sistema, que o sandbox bloqueia. Rodei à parte, do mesmo jeito que o script roda (`cd web && node tests/x.mjs`): 244 OK, 0 falhas. Esta quick não altera `web/`.
 
 ## Limitações conhecidas (não cobertas)
 
