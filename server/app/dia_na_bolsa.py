@@ -182,6 +182,12 @@ def registrar_vistos(conn, uid: str, tickers: list, origem: str,
 HHMM_DEFAULT = "17:20"
 INICIO_MIN = (17, 10)
 FIM = (20, 0)
+# 2026-11-18 (decisão do Alex, trazida da branch da fase 51 em 2026-12-11): o push
+# de fechamento só sai ANTES das 20h BRT (exclusivo). A passada final (>= 20:00,
+# inclusive após restart às 22:40) ainda gera o card, que fica no Acompanhar, mas
+# não envia push: depois das 20h ele chega como notícia velha e invade horário
+# pessoal; o Radar das 08:45 traz o "e se" de ontem.
+PUSH_ATE_HORA = 20
 ESPERA_SNAPSHOT = (17, 40)       # espera o snapshot até aqui; depois segue sem ele
 INTERVALO_PASSADAS_S = 600       # >= 10 min entre passadas (não martelar o Yahoo)
 YAHOO_MAX_DEFAULT = 120          # teto diário de buscas Yahoo (somando as passadas)
@@ -726,7 +732,7 @@ async def _run(conn, now: datetime, final: bool) -> dict:
             card = _montar_card(conn, uid, hoje, now, memo, mercado)
             db.kv_set(conn, K_CARD, card, user_id=uid)
             res["vazios" if card.get("vazio") else "cards"] += 1
-            if not card.get("vazio"):
+            if not card.get("vazio") and now.hour < PUSH_ATE_HORA:
                 res["pushes"] += await _enviar_push(conn, uid, card, hoje)
             feitas_acum.add(uid)
         except Exception as e:  # noqa: BLE001 — erro por conta isolado; volta no próximo ciclo
