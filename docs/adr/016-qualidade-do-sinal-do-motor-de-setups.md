@@ -1028,6 +1028,258 @@ python3 scripts/backtest_pesos.py /tmp/linhas-longo.json
 
 ---
 
+## Adendo 8 (2026-12-11) — medição reconciliada da execução: dois vieses corrigidos, e o default do Operador continua negativo
+
+**O que este adendo faz:** torna oficial e reprodutível no repositório a medição
+da EXECUÇÃO do Operador. Corrige dois vieses de medição dos harnesses anteriores,
+entre eles o do Adendo 5. O texto do Adendo 5 fica como está: histórico não se
+reescreve. Os números abaixo o **substituem** como medida da execução. As
+conclusões qualitativas dele seguem de pé: gestão de saída não cria edge.
+
+**Origem:** pesquisa de 2026-12-11 ("Retornos negativos do Boris e melhorias"),
+seção Reconciliação. `backtest_operador.py` e o harness do pesquisador
+discordavam de sinal para os mesmos sinais. A diferença vinha da mecânica de
+execução, não da entrada.
+
+### Os dois vieses
+
+1. **Fill no gatilho.** Um rompimento que abre com gap acima do gatilho pagava o
+   gatilho, e uma saída que abre abaixo do stop recebia o stop. É o mesmo
+   otimismo que o ADR-015 corrigiu na barreira do Estudo, agora na execução.
+   Corrigido com `fill real`. Plano "a mercado" paga a abertura da barra
+   seguinte, rompimento com gap paga a abertura, e gap através do stop ou do
+   alvo sai na abertura.
+2. **Antecipação do trailing.** O nível novo, calculado com o **close** da barra,
+   era testado contra a **mínima da mesma barra**. A mínima pode ter acontecido
+   antes do close, então o stop "conhecia" o fechamento antes de ele existir.
+   `backtest_operador.py` fazia isso, e era a mecânica do Adendo 5. O Operador
+   real só conhece o nível depois do preço que o gerou. Agora o nível de uma
+   barra só vale **a partir da barra seguinte**. Há dois modos honestos:
+   `seguinte` (base = close) e `maxima` (base = máxima, o nível mais apertado
+   que o Operador poderia ter armado durante o pregão). `mesma` continua no
+   código só para medir o viés.
+
+### Como foi medido
+
+- **Simulação:** `server/app/signal_replay.simular_execucao`, a fonte única
+  (ADR-017). `avaliar` e `replay`, consumidos pelo `signal_ledger`, ficam
+  intocados. Um teste prova que o braço A10, com fill no gatilho e custo zero,
+  devolve o mesmo R que `avaliar`.
+- **CLI:** `scripts/backtest_reconciliado.py`.
+- **Sinais:** `backtest_sinal.py --anos 15 --rng 15y`, só o lado alta (o
+  Operador não abre posição vendida). São 23.316 sinais.
+- **Universo:** `DEFAULT_UNIVERSE`. 64 tickers têm sinal. RAIZ4 tem série mas não
+  tem histórico suficiente para a janela do motor. Nove tickers não têm 15 anos
+  no Yahoo: BRFS3, CPLE6, CRFB3, ELET3, ELET6, EMBR3, JBSS3, MRFG3 e NTCO3.
+- **Amostra:** é a mesma para todos os braços. Cada sinal exige 60 barras à
+  frente, o que dá n = 18.957 operações acionadas (14.174 no A10).
+- **Custo:** fração ida+volta do notional, convertida em R por `custo × fill / risco`.
+- **R:** múltiplo do risco do PLANO (entrada − stop inicial).
+- **Fixture congelada do guardião:** `scripts/fixtures/reconciliacao-15y/` (2,4 MB,
+  fora de `server/`). Congela os sinais e as séries sanitizadas. O guardião mede
+  a mecânica de execução, não o motor.
+
+**Braços:**
+
+| Braço | Mecânica |
+|---|---|
+| A10 / A60 | stop + alvo1 (1R), 10 / 60 barras (a barreira do Estudo) |
+| F2 | stop + alvo2 (alvo do motor, Fase 50), 60 barras, sem gestão |
+| B | trailing 2×ATR, sem alvo |
+| C | trailing + alvo dinâmico (até 2 × 1,5 ATR, R:R ≥ 1,5), que é o "Operador" do Adendo 5 |
+| **D14** | **default real de produção:** alvo do motor fixo + `agent.nivel_gestao`. O PM é o fill executado e R = PM − stopInicial. O stop sobe ao breakeven a 1R e depois vai para max(PM, preço − 2×ATR). Trailing global e `alvoDinamico` vêm desligados por padrão. |
+
+O nível D-14 é a função pura `signal_replay.nivel_gestao_d14`. Um teste de
+paridade a compara com `agent.nivel_gestao` sobre uma grade de PM, stop, preço e
+ATR, incluindo R ≤ 0.
+
+### Resultado — 15 anos, 23.316 sinais, expR (t)
+
+| fill / trail / custo | A10 | A60 | F2 | B | C | **D14** |
+|---|---:|---:|---:|---:|---:|---:|
+| gatilho/nível · mesma · 0 (os dois vieses) | −0,021 (−2,9) | −0,007 (−1,0) | +0,063 (+6,2) | +0,017 (+1,5) | −0,049 (−5,7) | −0,021 (−2,3) |
+| gatilho/nível · máxima · 0,2% | −0,075 (−10,3) | −0,058 (−8,0) | +0,012 (+1,2) | −0,004 (−0,3) | −0,045 (−5,2) | −0,027 (−3,1) |
+| real/real · mesma · 0,2% (só o viés de antecipação) | −0,099 (−11,9) | −0,087 (−10,9) | −0,029 (−2,7) | −0,139 (−11,9) | −0,145 (−15,5) | −0,122 (−12,5) |
+| real/real · seguinte · 0,2% | −0,099 (−11,9) | −0,087 (−10,9) | −0,029 (−2,7) | −0,048 (−3,6) | −0,056 (−5,4) | −0,047 (−4,6) |
+| **real/real · máxima · 0,2%** (oficial) | **−0,099 (−11,9)** | **−0,087 (−10,9)** | **−0,029 (−2,7)** | **−0,085 (−7,4)** | **−0,092 (−9,8)** | **−0,069 (−7,3)** |
+| real/real · máxima · 0 | −0,046 (−5,5) | −0,036 (−4,5) | +0,022 (+2,0) | −0,034 (−3,0) | −0,041 (−4,4) | −0,018 (−1,9) |
+
+**Últimos 3 anos** (sinais desde 2022-12-01, 7.317 sinais), real/real com custo
+de 0,2%:
+
+| Trailing | A10 | A60 | F2 | B | C | D14 |
+|---|---:|---:|---:|---:|---:|---:|
+| seguinte | −0,115 | −0,113 | −0,112 | −0,132 | −0,090 | −0,102 (t −5,7) |
+| máxima | −0,115 | −0,113 | −0,112 | −0,122 | −0,122 | −0,109 (t −6,5) |
+
+**Default D-14, medida oficial (real/real, máxima, 0,2%):**
+
+- Expectância de −0,069R (t −7,25), com 38,3% de acerto e PF 0,88.
+- Ganho médio de +1,33R e perda médio de −0,94R.
+
+**Por motivo de saída:**
+
+| Motivo | n | expR | Soma |
+|---|---:|---:|---:|
+| stop inicial | 9.464 | −1,122 | −10.614R |
+| alvo | 4.343 | +1,949 | +8.465R |
+| trailing | 2.831 | +0,334 | +944R |
+| breakeven | 1.805 | −0,124 | −224R |
+| tempo | 514 | +0,228 | +117R |
+
+O stop inicial carrega o prejuízo. A gestão D-14 é marginalmente positiva nos
+trades em que age, mas não compensa.
+
+**Nota de reconciliação com a pesquisa.** A pesquisa reportou −0,068 (máxima) e
+−0,063 (seguinte). O −0,069 daqui difere de −0,068 só pelo arredondamento a
+2 casas de `agent.nivel_gestao`, que agora é espelhado fielmente. No modo
+`seguinte`, o harness da pesquisa armava o breakeven pela **máxima** da barra e
+calculava o nível pelo **close**. `nivel_gestao` usa um único preço para as
+duas coisas, e a medição alinhada dá −0,047. O número de aceite é o de `maxima`.
+
+### O que mudou em relação ao Adendo 5
+
+Mesmo script (`backtest_operador.py`), mesmos sinais. Eles foram regerados hoje
+pelo motor atual: 3 anos, cache de 5 anos, 15.819 operações. Fill no gatilho e
+sem custo, como no Adendo 5. Só a ordem do trailing muda:
+
+| Braço | Antes (`--antecipar-trailing`) | Corrigido |
+|---|---:|---:|
+| A · fixo | −0,075 | −0,075 |
+| B · trailing | −0,132 (t −11,3) | −0,091 (t −7,4) |
+| C · trailing + alvo dinâmico | −0,130 (t −12,9) | −0,066 (t −5,8) |
+| D · parcial + trailing | −0,111 | −0,085 |
+
+O viés de antecipação respondia por cerca de metade do prejuízo atribuído à
+mecânica do Operador. A frase do Adendo 5, "o Operador real é o pior dos
+quatro", deixa de valer nesta amostra: corrigido, C fica melhor que A. A frase
+"gestão de saída não cria edge" continua valendo: **nenhum braço fica positivo
+com fill real e custo, em 15 anos ou em 3**.
+
+O único positivo da grade, F2 com fill no gatilho (+0,063 sem custo, +0,012 com),
+vira −0,029 com fill real. Ele é inteiramente o otimismo do fill.
+
+### Pareado contra buy-and-hold do mesmo papel (64 tickers, 15 anos, custo 0,2%)
+
+Usa a definição do Adendo 2 (`backtest_comprado.py`): para cada operação, a
+execução é comparada a comprar o mesmo papel no fechamento do dia do sinal e
+segurar até o fim da mesma janela (10 barras no A10, 60 nos demais). Uma
+segunda coluna, `holdFill`, segura a partir do **mesmo fill** da execução. Ela
+isola o que a mecânica de saída faz contra simplesmente não sair, e corrige a
+seleção do hold, que só conta operações cujo gatilho foi tocado (o papel já
+subiu até o gatilho).
+
+| Braço | n | Execução % | Hold % | Diferença % (t) | Vence o hold | HoldFill % | Diferença vs holdFill (t) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A10 | 14.174 | −0,364 | +2,930 | −3,294 (−66,3) | 21,1% | +0,088 | −0,452 (−11,3) |
+| A60 | 18.957 | −0,207 | +4,915 | −5,122 (−36,7) | 38,3% | +1,099 | −1,306 (−10,2) |
+| F2 | 18.957 | +0,160 | +4,915 | −4,755 (−35,9) | 37,3% | +1,099 | −0,940 (−7,7) |
+| B | 18.957 | −0,268 | +4,915 | −5,183 (−37,6) | 38,5% | +1,099 | −1,368 (−10,9) |
+| C | 18.957 | −0,333 | +4,915 | −5,247 (−37,3) | 38,9% | +1,099 | −1,432 (−11,2) |
+| **D14** | 18.957 | **−0,098** | +4,915 | **−5,012 (−36,7)** | 38,3% | +1,099 | **−1,197 (−9,6)** |
+
+Últimos 3 anos, D14: execução −0,395%, hold +3,463%, holdFill +0,006%.
+A diferença contra o holdFill é −0,402% (t −2,05).
+
+**Leitura:** a diferença contra o hold do dia do sinal (−5%) mistura duas
+coisas. Uma é o percurso até o gatilho, que o hold captura e a execução não. A
+outra é a saída. Contra o holdFill, que isola a saída, todo braço perde de
+segurar: o D-14 perde 1,2 ponto por operação em 15 anos e 0,4 ponto em 3 anos.
+O stop e a gestão cortam os trades antes do retorno que o papel entrega.
+
+### Braço de entrada em `fechamento15m` — lacuna, não medido
+
+O Operador compra no fechamento da barra de 15 minutos que dispara o timing
+(`timing.py`, `agent.py:875`). Medir isso exige histórico intraday de 15 minutos
+na mesma profundidade dos sinais. O Yahoo entrega 15m só para o último mês e
+60m para 2 anos (ADR-001, medição de 2026-07-30). O COTAHIST (ADR-019) é só
+diário, e não há fonte gratuita de intraday B3 histórico (ADR-001). **Não há dado
+intraday viável para 15 anos, nem para 3**, então o braço não foi construído.
+
+O `fill real` diário é o substituto. Para rompimento, ele paga a abertura
+quando ela já está além do gatilho, e o gatilho no caso contrário. Para um
+fill em 15m, o preço de entrada fica entre esses dois. **Direção esperada:**
+pior ou igual ao `fill real` quando o timing confirma depois do rompimento, o
+que é o desenho do gatilho. Isso não foi medido.
+
+### Proposta para o `signal_ledger` (gate `elegivel`) — sem código, aguarda decisão
+
+**Hoje:** o gate de entrada automática do Operador (`agent.py:868`, ADR-017
+Adendo 2) usa `elegivel = expR > 0` da janela anual anterior do
+`signal_ledger`. O ledger grava `signal_replay.avaliar`: A10, fill no gatilho,
+sem custo. É a medida mais otimista da grade acima. É também uma barreira de
+1R e 10 barras, que **não é a mecânica que o Operador executa** (o D-14).
+
+**Medido na fixture** (lado alta, células setup × ano com n ≥ `MIN_N_JANELA` = 40):
+
+- 28 das 60 células passam no gate atual.
+- Com A10 real/real a 0,2%, **17 dessas 28 viram expR ≤ 0**. Com D14 real/real
+  a 0,2%, **8 viram**.
+- Walk-forward: ao operar o D-14 no ano seguinte das células elegíveis pelo gate
+  atual, o resultado é −0,043R (n = 8.149). Pelo gate medido com D-14 realista,
+  é −0,009R (n = 6.676).
+- O gate realista perde menos, mas **nenhum dos dois produz resultado positivo
+  fora da amostra**.
+
+**Proposta, em ordem de custo:**
+
+1. O ledger passa a gravar também `rExec`, que é
+   `simular_execucao(braço "D14", "real", "real", "maxima")` com `custo`
+   configurável (0,2% por padrão), ao lado do `r` atual. `r` continua sendo a
+   medida do Estudo.
+2. `agregar_janela` calcula `elegivel` sobre `rExec`. A mudança de critério de
+   produção fica atrás de uma flag de config, com default desligado até a
+   decisão.
+3. Bootstrap do ledger regravado com o `rExec`.
+
+**Trade-off:**
+
+- **Ganho:** o gate passa a medir a mecânica que de fato executa. Fecha a
+  incoerência de aprovar um setup pela barreira do Estudo e executá-lo pela
+  gestão D-14.
+- **Custo:** mais uma coluna e um bootstrap.
+- **Risco:** o gate realista filtra mais e reduz entradas. Como a evidência
+  walk-forward é negativa nos dois, isso é redução de perda, não fonte de
+  retorno.
+
+**Nada disso foi implementado.** O comportamento de produção não mudou nesta
+entrega.
+
+### Limitações deste adendo
+
+- **Survivorship.** O universo é o `DEFAULT_UNIVERSE` de hoje. Papéis que saíram
+  da bolsa, foram incorporados ou perderam liquidez em 15 anos não entram, e
+  isso é viés otimista. Os números negativos são, portanto, um **teto**.
+- **Ordem intrabar desconhecida no diário.** O empate entre stop e alvo vai a
+  favor do stop, a convenção da casa. Na barra de entrada de um rompimento, a
+  mínima pode ter ocorrido antes do toque no gatilho, o que é conservador.
+- **`maxima` é o limite apertado do trailing.** Supõe que o Operador viu a
+  máxima do pregão. O ciclo real roda em barras de 15m fechadas, então a verdade
+  fica entre `seguinte` e `maxima`, de −0,047 a −0,069 no D-14.
+- **Custo único de 0,2% ida e volta.** Não há spread por liquidez de papel.
+- **Só o lado comprado.** O lado vendido não é executado pelo Operador.
+
+**Reprodução:**
+
+```
+# sem rede, fixture congelada (é o que o guardião usa)
+python3 scripts/backtest_reconciliado.py --fixture --detalhe --pareado
+python3 scripts/backtest_reconciliado.py --fixture --grade
+python3 scripts/backtest_reconciliado.py --fixture --grade --desde 2022-12-01
+# do zero
+python3 scripts/backtest_sinal.py --anos 15 --rng 15y --saida /tmp/linhas-15y.json
+python3 scripts/backtest_reconciliado.py /tmp/linhas-15y.json --rng 15y --grade
+# viés de antecipação no harness do Adendo 5
+python3 scripts/backtest_operador.py /tmp/linhas-h10.json --rng 5y [--antecipar-trailing]
+```
+
+**Guardião:** `server/tests/test_execucao_reconciliada.py` cobre o D-14 oficial
+em −0,068R ± 0,005 e garante que o trailing não age na mínima da própria barra.
+Também testa a paridade com `agent.nivel_gestao` e a equivalência do A10 com
+`avaliar`.
+
+---
+
 ## Limitações
 
 - ~~**Período único.**~~ **Resolvido no Adendo 3**: reexecução sobre 2011–2026

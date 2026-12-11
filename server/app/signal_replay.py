@@ -202,3 +202,176 @@ def replay(ticker: str, cs: list, dias: int, horizonte: int = HORIZONTE,
             continue
         out.append({**s, **r})
     return out
+
+
+# --------------------------------------------------------------------------- #
+# 5) Execução simulada — harness reconciliado (2026-12-11, ADR-016 Adendo 8)
+# --------------------------------------------------------------------------- #
+#
+# `avaliar` acima responde "o PLANO bateu alvo ou stop?" com fill no gatilho e
+# sem custo — é a medida do Estudo e o que o `signal_ledger` grava (intocada).
+# O bloco abaixo responde outra pergunta: "quanto a EXECUÇÃO rende?", com a
+# mecânica de execução como parâmetro explícito. Veio da reconciliação de
+# 2026-12-11 entre `backtest_operador.py` e o harness do pesquisador, que
+# discordavam de sinal por dois vieses:
+#
+#   1. fill no gatilho: rompimento com gap acima do gatilho pagava o gatilho, e
+#      saída com gap abaixo do stop recebia o stop — o otimismo do ADR-015;
+#   2. antecipação do trailing: o nível novo, calculado com o CLOSE da barra,
+#      era testado contra a MÍNIMA da mesma barra. A mínima pode ter acontecido
+#      antes do close; o Operador real (`agent.py`, ciclo intraday) só conhece o
+#      nível depois do preço que o gerou.
+#
+# Fonte única (ADR-017): A10 com fill "gatilho"/"nivel" e custo 0 devolve o
+# mesmo R que `avaliar(alvo1, horizonte=10)` — guardado por teste de
+# equivalência. Só o lado comprado: o Operador não abre posição vendida.
+
+TETO_EXECUCAO = 60            # barras; o Operador não tem prazo fixo
+BRACOS_EXECUCAO = ("A10", "A60", "F2", "B", "C", "D14")
+FILLS_ENTRADA = ("gatilho", "real")
+FILLS_SAIDA = ("nivel", "real")
+TRAILS = ("mesma", "seguinte", "maxima")
+
+# Espelhos de agent.py — paridade travada por teste (signal_replay não importa
+# agent: módulo puro, e a direção de dependência é scripts → server/app).
+ATR_MULT_TRAILING = 2.0       # agent.ATR_MULT_DEFAULT
+GESTAO_BREAKEVEN_R = 1.0      # agent.GESTAO_BREAKEVEN_R (Fase 50 D-14)
+ALVO_ATR_MULT = 1.5           # agent.ALVO_ATR_MULT
+MAX_ALVO_EXTENSOES = 2        # agent.MAX_ALVO_EXTENSOES
+RR_MINIMO = 1.5               # agent.RR_MINIMO (skill_ref.RR_MIN)
+
+
+def nivel_gestao_d14(avg: float, stop_inicial: float, price: float, atr):
+    """Espelho PURO de `agent.nivel_gestao` (gestão padrão D-14, ligada):
+    R = avg − stopInicial; R > 0: antes de avg + 1R não age, depois
+    max(avg, price − 2×ATR) (sem ATR, só o breakeven); R ≤ 0: só o trailing.
+    Devolve o nível BRUTO (antes da monotonicidade) ou None."""
+    r = avg - stop_inicial
+    atr = atr if isinstance(atr, (int, float)) and atr > 0 else None
+    trailing = round(price - ATR_MULT_TRAILING * atr, 2) if atr else None
+    if r > 0:
+        if price < avg + GESTAO_BREAKEVEN_R * r:
+            return None
+        if trailing is not None and trailing > avg:
+            return trailing
+        return round(avg, 2)
+    return trailing
+
+
+def simular_execucao(sinal: dict, cs: list, atr: list, braco: str,
+                     fill_ent: str = "real", fill_sai: str = "real",
+                     trail: str = "maxima", teto: int = TETO_EXECUCAO):
+    """Uma operação COMPRADA sob a mecânica escolhida. PURA.
+
+    Braços: A10/A60 stop + alvo1 (1R) em 10/60 barras; F2 stop + alvo2 (alvo
+    do motor) em 60; B trailing 2×ATR sem alvo; C trailing + alvo dinâmico
+    (até 2 extensões de 1,5×ATR com R:R ≥ 1,5); D14 o default real do Operador
+    — alvo do motor fixo + `nivel_gestao_d14` com PM = fill executado.
+
+    `fill_ent`: "gatilho" paga o gatilho; "real" paga a abertura da 1ª barra
+    no plano "a mercado" e a abertura quando ela já abre acima do gatilho.
+    `fill_sai`: "nivel" sai no stop/alvo; "real" sai na abertura quando ela
+    já abriu além do nível (gap).
+    `trail`: "mesma" deixa o nível novo agir na mínima da barra que o gerou
+    (o viés de antecipação, mantido só para medir o viés); "seguinte" calcula
+    no close e vale da barra seguinte; "maxima" calcula na máxima e vale da
+    barra seguinte (o Operador vê o preço ao longo do pregão; é o nível mais
+    apertado que ele poderia ter armado).
+
+    Todos os braços usam a MESMA amostra: exige `teto` barras à frente.
+    Devolve None (sem trade / sem amostra) ou
+    {"px", "fill", "risco", "motivo", "barra"} — `barra` é o índice absoluto
+    em `cs` da barra de saída; `risco` é o do PLANO (entrada − stop)."""
+    if braco not in BRACOS_EXECUCAO or fill_ent not in FILLS_ENTRADA \
+            or fill_sai not in FILLS_SAIDA or trail not in TRAILS:
+        raise ValueError(f"parâmetro inválido: {braco}/{fill_ent}/{fill_sai}/{trail}")
+    if sinal.get("lado") != "alta":
+        return None
+    t = sinal["t"]
+    ent, stop0 = sinal["entrada"], sinal["stop"]
+    alvo = sinal.get("alvo2") if braco in ("F2", "D14") else sinal.get("alvo1")
+    if braco == "B":
+        alvo = None
+    risco = ent - stop0
+    if risco <= 0 or (braco != "B" and alvo is None):
+        return None
+    jan = cs[t + 1: t + 1 + teto]
+    if len(jan) < teto:
+        return None
+    jan = jan[:10] if braco == "A10" else jan
+
+    a_mercado = str(sinal.get("tipo") or "").startswith("a mercado")
+    if a_mercado:
+        i0 = 0
+    else:
+        i0 = next((i for i, c in enumerate(jan) if c["high"] >= ent), None)
+        if i0 is None:
+            return None
+    fill = ent
+    if fill_ent == "real":
+        o = jan[i0].get("open")
+        if o and (a_mercado or o > ent):
+            fill = o
+    pm, stop, ext, pendente = fill, stop0, 0, None
+
+    def novo_nivel(c, a):
+        base = c["high"] if trail == "maxima" else c["close"]
+        if braco in ("B", "C"):
+            return (base - ATR_MULT_TRAILING * a) if a else None
+        if braco == "D14":
+            return nivel_gestao_d14(pm, stop0, base, a)
+        return None
+
+    def motivo():
+        if stop == stop0:
+            return "stop_inicial"
+        return "breakeven" if abs(stop - pm) < 1e-9 else "trailing"
+
+    for k in range(i0, len(jan)):
+        c = jan[k]
+        hi, lo, op = c["high"], c["low"], c.get("open")
+        a = atr[t + 1 + k] if t + 1 + k < len(atr) else None
+        if trail != "mesma" and pendente is not None and pendente > stop:
+            stop = pendente                      # nível da barra anterior
+        nv = novo_nivel(c, a)
+        if trail == "mesma" and nv is not None and nv > stop:
+            stop = nv                            # antecipação (só para medir o viés)
+        if lo <= stop:                           # empate intrabar → stop
+            px = op if (fill_sai == "real" and op is not None and op < stop) else stop
+            return {"px": px, "fill": fill, "risco": risco, "motivo": motivo(), "barra": t + 1 + k}
+        if alvo is not None and hi >= alvo:
+            px = op if (fill_sai == "real" and op is not None and op > alvo) else alvo
+            if braco == "C" and ext < MAX_ALVO_EXTENSOES and a:
+                na = alvo + ALVO_ATR_MULT * a
+                if ent > stop and (na - ent) / (ent - stop) >= RR_MINIMO:
+                    alvo, ext = na, ext + 1
+                    if trail != "mesma":
+                        pendente = nv
+                    continue
+            return {"px": px, "fill": fill, "risco": risco, "motivo": "alvo", "barra": t + 1 + k}
+        if trail != "mesma":
+            pendente = nv
+    return {"px": jan[-1]["close"], "fill": fill, "risco": risco, "motivo": "tempo",
+            "barra": t + len(jan)}
+
+
+def r_da_execucao(ex: dict, custo: float = 0.0) -> float:
+    """R-múltiplo do RISCO DO PLANO, líquido de custo. `custo` é a fração
+    ida+volta do notional (0,002 = 0,2%), convertida em R por fill/risco."""
+    return (ex["px"] - ex["fill"]) / ex["risco"] - custo * ex["fill"] / ex["risco"]
+
+
+def metricas_execucao(rs: list) -> dict:
+    """Expectância, t de Student, acerto, profit factor, ganho/perda médios."""
+    n = len(rs)
+    if n < 2:
+        return {"n": n}
+    m = sum(rs) / n
+    sd = (sum((x - m) ** 2 for x in rs) / (n - 1)) ** 0.5
+    g = [x for x in rs if x > 0]
+    p = [-x for x in rs if x < 0]
+    return {"n": n, "expR": m, "t": (m / (sd / n ** 0.5)) if sd else 0.0,
+            "acerto": 100.0 * len(g) / n,
+            "pf": (sum(g) / sum(p)) if p else None,
+            "ganhoMedio": (sum(g) / len(g)) if g else 0.0,
+            "perdaMedia": (-sum(p) / len(p)) if p else 0.0}
