@@ -1684,7 +1684,26 @@ SERVER_BUILD_ID = "F10-20261211-05"  # 2026-12-11: deploy SÓ backend (front seg
 
 @app.get("/api/health")
 async def health(scope: Optional[str] = Depends(current_scope)):
-    return {"ok": True, "build": SERVER_BUILD_ID}
+    """Healthcheck do Railway: HTTP 200 SEMPRE (um 5xx aqui derruba o deploy).
+
+    ADITIVO (quick 261211-psj, 2026-12-11): `lacoVivo`/`heartbeatHaS` vêm do
+    heartbeat persistido do laço (só kv, sem rede) e `degradado` fica true quando
+    o pregão está aberto e o laço não está comprovadamente vivo — inclusive se a
+    leitura falhar dentro do pregão (falha alto, nunca "ok" por omissão). O
+    monitor externo lê `degradado`; o status HTTP não muda. Chama o helper PELO
+    MÓDULO (`agent_mod.saude_laco`) para o monkeypatch dos testes valer."""
+    laco_vivo, hb_ha_s, pregao_aberto = None, None, False
+    try:
+        pregao_aberto = bool(agent_mod.in_market_hours())
+    except Exception:  # noqa: BLE001 — health nunca derruba
+        pregao_aberto = False
+    try:
+        hb = agent_mod.saude_laco(_conn)
+        laco_vivo, hb_ha_s = bool(hb.get("lacoVivo")), hb.get("haS")
+    except Exception:  # noqa: BLE001
+        laco_vivo, hb_ha_s = None, None
+    return {"ok": True, "build": SERVER_BUILD_ID, "lacoVivo": laco_vivo,
+            "heartbeatHaS": hb_ha_s, "degradado": bool(pregao_aberto and laco_vivo is not True)}
 
 
 # ADR-23 (Fase 4) — contrato mínimo de observabilidade publicado para o

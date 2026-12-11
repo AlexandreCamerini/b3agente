@@ -2379,6 +2379,24 @@ def _marcador_job(conn, nome: str, memoria: dict) -> tuple:
     return registro, "kv"
 
 
+def saude_laco(conn, interval_s: int = None) -> dict:
+    """Heartbeat persistido do laço, só kv (sem rede, barato) — extraído de
+    `status_snapshot` (quick 261211-psj, 2026-12-11) para o `/api/health` poder
+    expor `lacoVivo` sem montar o payload inteiro do painel. `status_snapshot`
+    monta `heartbeat` a partir daqui: payload byte-idêntico."""
+    intervalo = interval_s or int(os.environ.get("B3_AGENT_INTERVAL_S") or INTERVAL_S_DEFAULT)
+    hb = db.kv_get(conn, "agentHeartbeat", None, user_id=None) or {}
+    hb_ha_s = int(time.time() - hb["ts"]) if hb.get("ts") else None
+    # vivo se bateu dentro de ~2,5 intervalos (tolera 1 tick perdido + folga)
+    laco_vivo = hb_ha_s is not None and hb_ha_s < intervalo * 2.5
+    return {
+        "atBRT": hb.get("atBRT"),
+        "haS": hb_ha_s,
+        "pregaoAbertoNoTick": hb.get("pregaoAberto"),
+        "lacoVivo": laco_vivo,
+    }
+
+
 def status_snapshot(conn, interval_s: int = None) -> dict:
     """BLOCO D3 — estado observável do Operador IA no servidor."""
     prox = None
@@ -2412,19 +2430,10 @@ def status_snapshot(conn, interval_s: int = None) -> dict:
     _mk_fund, _org_fund = _marcador_job(conn, fundamentals.JOB_NOME, fundamentals.LAST_WARM)
     _mk_intra, _org_intra = _marcador_job(conn, intraday.JOB_NOME, intraday.LAST_PASS)
     _mk_snap, _org_snap = _marcador_job(conn, snapshot_diario.JOB_NOME, snapshot_diario.LAST_RUN)  # quick 261013-u7w
-    hb = db.kv_get(conn, "agentHeartbeat", None, user_id=None) or {}
-    hb_ha_s = int(time.time() - hb["ts"]) if hb.get("ts") else None
-    # vivo se bateu dentro de ~2,5 intervalos (tolera 1 tick perdido + folga)
-    laco_vivo = hb_ha_s is not None and hb_ha_s < intervalo * 2.5
     return {
         "killSwitch": kill_switch_on(),
         "pregaoAberto": in_market_hours(),
-        "heartbeat": {
-            "atBRT": hb.get("atBRT"),
-            "haS": hb_ha_s,
-            "pregaoAbertoNoTick": hb.get("pregaoAberto"),
-            "lacoVivo": laco_vivo,
-        },
+        "heartbeat": saude_laco(conn, intervalo),
         # MESMA FORMA de antes (as chaves saem do próprio dict de memória);
         # 260911-axj só trocou a FONTE quando este processo não tem registro.
         "radarDiario": _mk_radar,  # FASE 4 (1.3)
