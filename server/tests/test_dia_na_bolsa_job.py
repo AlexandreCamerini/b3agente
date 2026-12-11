@@ -614,6 +614,22 @@ def test_push_card_vazio_nao_envia(monkeypatch):
     assert env == [] and _card(c, "u1") == {"data": HOJE, "vazio": True}
 
 
+# 2026-11-18 (decisão do Alex): corte do push de fechamento em 20h BRT (exclusivo).
+# 19:59 ainda é passada normal e envia; 20:00 e um restart às 22:40 são a passada
+# final: o card é gerado e fica no Acompanhar, mas nenhum push sai.
+@pytest.mark.parametrize("hh,mm,envia", [(19, 59, True), (20, 0, False), (22, 40, False)])
+def test_corte_do_push_de_fechamento_e_20h(monkeypatch, hh, mm, envia):
+    assert dnb.PUSH_ATE_HORA == 20
+    c = _conn()
+    env = _cenario_push(monkeypatch, c)
+    _run(dnb.maybe_run(c, dt(hh, mm)))
+    card = _card(c, "u1")
+    assert card is not None and card["vazio"] is False
+    assert (len(env) == 1) is envia
+    assert card["pushEnviado"] is envia
+    assert dnb.last_run_date(c) == HOJE
+
+
 def test_e_se_de_ontem_na_segunda_pega_a_sexta_por_ordem_de_ticker():
     c = _conn()
     est = lambda res, em: {"resultado": res, "r": 1.0, "resolvidoEm": em, "aberto": False}  # noqa: E731
