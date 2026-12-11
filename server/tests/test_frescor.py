@@ -93,6 +93,15 @@ def test_flag_dev_libera_veredito(monkeypatch):
     assert r["ok"] is True and r["motivo"] == "pregao_forcado_por_flag"
     # sem carimbo continua barrado: a flag não inventa dado
     assert frescor.avaliar(None, datetime(2026, 12, 11, 10, 5, tzinfo=BRT))["ok"] is False
+    # atraso real no mesmo dia continua barrado
+    assert frescor.avaliar(_ep(2026, 12, 11, 10, 0), datetime(2026, 12, 11, 12, 0, tzinfo=BRT))["ok"] is False
+
+
+def test_after_market_nao_reabre_o_incidente_rent3(monkeypatch):
+    """B3_AFTER_MARKET é toggle de produção: NÃO pode liberar o carimbo da véspera."""
+    monkeypatch.setenv("B3_AFTER_MARKET", "1")
+    r = frescor.avaliar(_ep(2026, 12, 10, 17, 7), datetime(2026, 12, 11, 10, 5, 47, tzinfo=BRT))
+    assert r["ok"] is False and r["motivo"] == "fora_do_pregao_corrente"
 
 
 @pytest.mark.parametrize("motivo", ["sem_carimbo", "fora_do_pregao_corrente", "cotacao_atrasada"])

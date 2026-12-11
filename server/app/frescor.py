@@ -22,11 +22,14 @@ Carimbo no FUTURO (relógio torto) conta como idade 0, sem motivo novo.
 emergência sem deploy, porque o atraso real da brapi gratuita nunca foi medido
 em pregão (ADR-008).
 
-Flags de dev/staging (`B3_DEV_MERCADO_ABERTO`, `B3_AFTER_MARKET`) forçam
-`in_market_hours` verdadeiro fora do horário real; com elas o carimbo real da
-fonte estaria sempre "fora do pregão", então o veredito é liberado
-(motivo "pregao_forcado_por_flag") para não barrar tudo em staging. Produção
-nunca liga a dev flag (ver `pregao.dev_mercado_aberto_forcado`).
+`B3_DEV_MERCADO_ABERTO` (só dev/staging, nunca produção) força
+`in_market_hours` verdadeiro fora do horário real; com ela o carimbo real da
+fonte estaria sempre "fora do pregão", então SÓ o motivo
+"fora_do_pregao_corrente" é liberado (motivo "pregao_forcado_por_flag").
+Carimbo ausente ou velho demais continua barrado. `B3_AFTER_MARKET` é toggle de
+PRODUÇÃO e NÃO libera nada aqui: reabriria o incidente RENT3 (carimbo da
+véspera às 10:05). Cotação de after-market é do mesmo dia e depois da
+ABERTURA, então a regra 2 nunca a barrou.
 """
 import os
 from datetime import datetime, timezone
@@ -76,10 +79,6 @@ def agora_brt() -> datetime:
     return datetime.now(pregao.BRT)
 
 
-def _flag_forca_pregao() -> bool:
-    return pregao.dev_mercado_aberto_forcado() or pregao.after_market_ligado()
-
-
 def avaliar(as_of, agora, max_idade_s_=None) -> dict:
     """Veredito de frescor. `agora` sem fuso é tratado como BRT."""
     limite = max_idade_s() if max_idade_s_ is None else int(max_idade_s_)
@@ -99,7 +98,7 @@ def avaliar(as_of, agora, max_idade_s_=None) -> dict:
         motivo = "cotacao_atrasada"
     if motivo is None:
         return {"ok": True, "motivo": None, **base}
-    if _flag_forca_pregao():
+    if motivo == "fora_do_pregao_corrente" and pregao.dev_mercado_aberto_forcado():
         return {"ok": True, "motivo": "pregao_forcado_por_flag", **base}
     return {"ok": False, "motivo": motivo, **base}
 
