@@ -220,6 +220,10 @@ CLASSE_POR_TAG = {
     "stop": "protecao",
     "alvo": "protecao",
     "protecao-opcao": "protecao",
+    # 261211-nex (decisão do Alex, 2026-12-11): marco atingido e barrado por
+    # guarda (teto/lastro). Respeita o interruptor "Proteção" já existente.
+    "stop-nao-executado": "protecao",
+    "alvo-nao-executado": "protecao",
     "entrada-auto": "execucao",
     "pendente-executada": "execucao",
     "pendente-cancelada": "execucao",
