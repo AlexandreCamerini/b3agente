@@ -19,8 +19,19 @@ Quatro braços, mesmos sinais:
   C  operador        trailing + alvo dinâmico          — a config real do Operador
   D  parcial+trail   50% em 1R, resto no trailing      — a proposta
 
-Ordem de checagem por barra, espelhando `agent.py:804-836`: trailing primeiro,
-depois stop (contra `low`, empate a favor do stop), depois alvo (contra `high`).
+Ordem de checagem por barra: stop (contra `low`, empate a favor do stop), depois
+alvo (contra `high`), e só então o trailing calcula o nível novo com o close da
+barra — nível que passa a valer da barra SEGUINTE.
+
+Correção de 2026-12-11 (ADR-016 Adendo 8): até aqui o trailing rodava primeiro e
+o nível calculado com o CLOSE da barra era testado contra a MÍNIMA da mesma
+barra. A mínima pode ter acontecido antes do close — o stop "sabia" o preço de
+fechamento antes de ele existir. O Operador real só conhece o nível depois do
+preço que o gerou. Os números do Adendo 5 carregam esse viés; `--antecipar-trailing`
+reproduz a mecânica antiga só para medi-lo.
+
+A medição OFICIAL da execução (fill real, custo, braço D-14 da gestão padrão) é
+`scripts/backtest_reconciliado.py`, sobre `signal_replay.simular_execucao`.
 
 Uso: python3 scripts/backtest_operador.py /tmp/linhas-h10.json
 """
@@ -63,7 +74,7 @@ def _rr(entrada, stop, alvo, compra):
     return ganho / risco
 
 
-def simular(sinal, cs, atr, braco: str):
+def simular(sinal, cs, atr, braco: str, antecipar_trailing: bool = False):
     """Devolve o R-múltiplo da operação, ou None se o gatilho nunca foi tocado."""
     entrada, stop0 = sinal["entrada"], sinal["stop"]
     compra = sinal["lado"] == "alta"
@@ -98,6 +109,13 @@ def simular(sinal, cs, atr, braco: str):
     r_acum = 0.0
     peso_restante = 1.0
 
+    def _aperta(stop, novo):
+        """Trailing só aperta, nunca afrouxa."""
+        if novo is None:
+            return stop
+        return max(stop, novo) if compra else min(stop, novo)
+
+    pendente = None
     for k in range(i0, len(janela)):
         c = janela[k]
         hi, lo, cl = c.get("high"), c.get("low"), c.get("close")
@@ -105,14 +123,17 @@ def simular(sinal, cs, atr, braco: str):
             continue
         a = atr[t + 1 + k] if t + 1 + k < len(atr) else None
 
-        # 1) Trailing (agent.py:814-820) — só aperta, nunca afrouxa.
+        # 1) Trailing. Nível da barra ANTERIOR passa a valer agora; o desta barra
+        #    (close − 2×ATR) só vale da próxima — ver docstring (viés corrigido).
+        novo = None
         if braco in ("trailing", "operador", "parcial") and a:
             base = cl if cl is not None else (hi if compra else lo)
             novo = (base - ATR_MULT_TRAILING * a) if compra else (base + ATR_MULT_TRAILING * a)
-            if compra and novo > stop:
-                stop = novo
-            elif not compra and novo < stop:
-                stop = novo
+        if antecipar_trailing:
+            stop = _aperta(stop, novo)
+        else:
+            stop = _aperta(stop, pendente)
+            pendente = novo
 
         # 2) Stop (empate intrabar a favor do stop, como no módulo)
         bateu_stop = (lo <= stop) if compra else (hi >= stop)
@@ -174,6 +195,8 @@ def main():
     ap.add_argument("linhas")
     ap.add_argument("--rng", default="5y")
     ap.add_argument("--intervalo", default="1d")
+    ap.add_argument("--antecipar-trailing", action="store_true",
+                    help="mecânica antiga (viés): nível do close age na mínima da mesma barra")
     args = ap.parse_args()
 
     with open(args.linhas) as f:
@@ -192,13 +215,14 @@ def main():
         if not cs or s["t"] + TETO_BARRAS + 1 >= len(cs):
             continue
         for b in bracos:
-            r = simular(s, cs, atr, b)
+            r = simular(s, cs, atr, b, args.antecipar_trailing)
             if r is not None:
                 res[b].append(r)
                 por_setup[b][s["setup"]].append(r)
 
     print("=" * 96)
-    print(f"MODO OPERADOR — mecânica de saída real  ({args.linhas}, teto {TETO_BARRAS} barras)")
+    print(f"MODO OPERADOR — mecânica de saída real  ({args.linhas}, teto {TETO_BARRAS} barras"
+          f"{', TRAILING ANTECIPADO (viés)' if args.antecipar_trailing else ''})")
     print("=" * 96)
     rot = {"fixo": "A · fixo (stop + alvo 1R) — o que o ADR-016 mediu",
            "trailing": "B · trailing ATR 2×, sem alvo",
