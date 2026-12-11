@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import opcoes_lastreadas, options_api, options_provider, options_provider_mock, setups, store, technical_snapshot
+from app import candle_provider, opcoes_lastreadas, options_api, options_provider, options_provider_mock, setups, store, technical_snapshot
 from app.main import app, _conn
 
 import pytest as _pytest_vai
@@ -252,6 +252,9 @@ def test_fechar_contrato_sem_mercado_continua_fechando(cli, monkeypatch):
 # a faixa da PROPOSTA RE-DERIVADA (`p["liquidez"]["faixa"]`), nunca do corpo.
 # `B3_OPTIONS_PROVIDER=mock` real aqui (não cadeia sintética) — precisamos do
 # pipeline completo de `propor(multiperna=True)` re-derivando no servidor.
+# 2026-12-11: todos os testes de collar usam `_candles_sem_rede_collar` —
+# cotação e histórico do ativo-objeto não saem mais do cache L2 nem da rede
+# (ver a fixture e a nota do teste SEM MERCADO abaixo).
 # ─────────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -282,6 +285,32 @@ def _snapshot_sem_setup_collar(monkeypatch):
     monkeypatch.setattr(technical_snapshot, "get", _fake_get)
 
 
+class _FonteDeCandlesDesligada(Exception):
+    """Levantada pelos dublês de `candle_provider` — fonte de mercado fora do ar
+    por desenho do teste, nunca por acaso do ambiente."""
+
+
+@pytest.fixture
+def _candles_sem_rede_collar(monkeypatch):
+    """2026-12-11 — hermeticidade. As rotas de collar (`abrir-collar`,
+    `proposta`, `chain`) chamam `candle_provider.get_quote`/`get_history`
+    além da cadeia de opções. Sem dublê, o resultado dependia do cache L2
+    (`B3_DB_PATH`, chave `PETR4@1d`) e da rede para o Yahoo: com cache quente
+    passava, num clone/worktree novo sem rede (sandbox, CI) a rota respondia
+    502 antes do gate de liquidez. Aqui a fonte de candles fica
+    DETERMINISTICAMENTE indisponível — o mesmo caminho que essas rotas já
+    tratam (cotação cai para o spot da cadeia; contexto técnico degrada) —
+    e nenhuma chamada sai do processo."""
+    async def _sem_quote(*a, **k):
+        raise _FonteDeCandlesDesligada("get_quote desligado no teste")
+
+    async def _sem_history(*a, **k):
+        raise _FonteDeCandlesDesligada("get_history desligado no teste")
+
+    monkeypatch.setattr(candle_provider, "get_quote", _sem_quote)
+    monkeypatch.setattr(candle_provider, "get_history", _sem_history)
+
+
 @pytest.fixture
 def _plano_vender_collar(monkeypatch):
     monkeypatch.setattr(setups, "plano_do_resultado", lambda *a, **k: {"decisao": "VENDER", "lado": "baixa"})
@@ -301,7 +330,7 @@ def _pernas_collar_da_cadeia_ldg(cli, ticker="PETR4"):
 
 def test_abrir_collar_dificil_sem_flag_400_nomeia_faixa(
         cli, monkeypatch, _mock_provider_collar, _expiracao_fixa_collar,
-        _snapshot_sem_setup_collar, _plano_vender_collar):
+        _snapshot_sem_setup_collar, _plano_vender_collar, _candles_sem_rede_collar):
     monkeypatch.setattr(options_provider_mock, "MOCK_VOLUME", 1500)  # ambas as pernas ~50,5 = DIFÍCIL
     uid, headers = _novo_escopo(cli, "collar-01")
     store.set_config(_conn, {"operadorTermo": {"aceitoEm": "2026-01-01", "versao": "1"},
@@ -326,7 +355,7 @@ def test_abrir_collar_dificil_sem_flag_400_nomeia_faixa(
 
 def test_abrir_collar_dificil_com_flag_true_executa(
         cli, monkeypatch, _mock_provider_collar, _expiracao_fixa_collar,
-        _snapshot_sem_setup_collar, _plano_vender_collar):
+        _snapshot_sem_setup_collar, _plano_vender_collar, _candles_sem_rede_collar):
     monkeypatch.setattr(options_provider_mock, "MOCK_VOLUME", 1500)
     uid, headers = _novo_escopo(cli, "collar-02")
     store.set_config(_conn, {"operadorTermo": {"aceitoEm": "2026-01-01", "versao": "1"},
@@ -349,7 +378,7 @@ def test_abrir_collar_dificil_com_flag_true_executa(
 
 def test_abrir_collar_negociavel_ignora_flag_do_corpo(
         cli, monkeypatch, _mock_provider_collar, _expiracao_fixa_collar,
-        _snapshot_sem_setup_collar, _plano_vender_collar):
+        _snapshot_sem_setup_collar, _plano_vender_collar, _candles_sem_rede_collar):
     """Default do mock (volume 5000) dá NEGOCIÁVEL nas duas pernas — a flag,
     quando presente, é ignorada (não é erro nem é necessária)."""
     uid, headers = _novo_escopo(cli, "collar-03")
@@ -371,14 +400,28 @@ def test_abrir_collar_negociavel_ignora_flag_do_corpo(
     assert r.status_code == 200, r.text
 
 
-def test_abrir_collar_sem_mercado_400_incondicional_mesmo_com_flag(cli, monkeypatch):
+def test_abrir_collar_sem_mercado_400_incondicional_mesmo_com_flag(
+        cli, monkeypatch, _snapshot_sem_setup_collar, _candles_sem_rede_collar):
     """DEFENSIVO: `rastrear()` (duas passadas) garante que `propor()` nunca
     seleciona uma perna SEM MERCADO — o collar real nunca chega nesta faixa
     hoje. Este teste isola a regra da PRÓPRIA ROTA (não do motor),
     monkeypatchando `opcoes_lastreadas.propor` para devolver um candidato
     collar fabricado com `liquidez.faixa == "SEM MERCADO"`: prova que a
     rota recusa incondicionalmente mesmo que uma mudança futura no motor
-    algum dia produza esse caso."""
+    algum dia produza esse caso.
+
+    Nota de decisão (2026-12-11, hermeticidade — guardião mantido, asserção
+    e propósito intactos): este teste dublava `propor` e a cadeia, mas não
+    as OUTRAS fontes que a rota consulta antes do gate —
+    `technical_snapshot.get` (→ `candle_provider.get_history`) e
+    `candle_provider.get_quote`. Com o cache L2 frio (`PETR4@1d` ausente em
+    `B3_DB_PATH`) e sem rede para o Yahoo, `get_history` falhava, o `except`
+    da rota devolvia 502 e o 400 do gate nunca era avaliado: o guardião
+    dependia do estado da máquina, não do código. Passou a usar
+    `_snapshot_sem_setup_collar` (snapshot fixo, mesmo dublê dos testes de
+    collar irmãos) e `_candles_sem_rede_collar` (cotação/histórico
+    deterministicamente indisponíveis). Prova: passa com `B3_DB_PATH`
+    apontando para um arquivo vazio e a rede bloqueada."""
     uid, headers = _novo_escopo(cli, "collar-04")
     store.set_config(_conn, {"operadorTermo": {"aceitoEm": "2026-01-01", "versao": "1"},
                               "appMode": "operador"}, user_id=uid)
