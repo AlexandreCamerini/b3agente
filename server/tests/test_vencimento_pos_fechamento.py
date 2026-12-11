@@ -19,8 +19,12 @@ from .test_execucao_fora_pregao import (BRT, SEXTA_VENC, _conn, _getter, _lastre
 @pytest.mark.parametrize("quando,esperado", [
     (datetime(2026, 10, 16, 10, 0, tzinfo=BRT), False),
     (datetime(2026, 10, 16, 16, 54, tzinfo=BRT), False),
-    (datetime(2026, 10, 16, 16, 55, tzinfo=BRT), True),
-    (datetime(2026, 10, 16, 17, 20, tzinfo=BRT), True),
+    # Revisão adversarial 2026-12-11: 16:55 e 17:20 liquidavam; o candle do dia segue em
+    # formação até o after-market (AFTER_FIM 18:00), então agora só liquida >= 18:00.
+    (datetime(2026, 10, 16, 16, 55, tzinfo=BRT), False),
+    (datetime(2026, 10, 16, 17, 20, tzinfo=BRT), False),
+    (datetime(2026, 10, 16, 17, 59, tzinfo=BRT), False),
+    (datetime(2026, 10, 16, 18, 0, tzinfo=BRT), True),
     (datetime(2026, 10, 17, 14, 0, tzinfo=BRT), True),    # sábado
     (datetime(2026, 10, 15, 14, 0, tzinfo=BRT), False),   # quinta
 ])
@@ -76,7 +80,7 @@ def test_legado_no_dia_do_vencimento_vende_pelo_stop_de_premio(monkeypatch):
 
 # ---- 5: fora do pregão, referência é o candle -------------------------------
 def test_17h_usa_o_candle_e_nao_o_spot_da_cadeia(monkeypatch):
-    fixar_instante(monkeypatch, datetime(2026, 10, 16, 17, 0, tzinfo=BRT))
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 18, 5, tzinfo=BRT))  # revisão 2026-12-11: corte AFTER_FIM 18:00 (era 17:00)
     c = _conn()
     _lastreada(c)
     liquidadas = []
@@ -115,7 +119,7 @@ async def _getter_que_levanta(u):
 @pytest.mark.parametrize("snap", [None, _snap(41.0, "2026-10-15"), _getter_que_levanta],
                          ids=["sem-getter", "sem-candle-do-dia", "getter-levanta"])
 def test_sem_candle_do_vencimento_nao_liquida_e_avisa_uma_vez(monkeypatch, snap):
-    fixar_instante(monkeypatch, datetime(2026, 10, 16, 17, 0, tzinfo=BRT))
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 18, 5, tzinfo=BRT))  # revisão 2026-12-11: corte AFTER_FIM 18:00 (era 17:00)
     c = _conn()
     _lastreada(c)
     g = _getter({("PETR4", SEXTA_VENC): _payload("PETR4", SEXTA_VENC, "PETRG380", 3.0, 41.0)}, [])
@@ -129,7 +133,7 @@ def test_sem_candle_do_vencimento_nao_liquida_e_avisa_uma_vez(monkeypatch, snap)
 
 # ---- 8: ADR-004 -------------------------------------------------------------
 def test_provedor_degradado_nao_liquida_mesmo_com_candle(monkeypatch):
-    fixar_instante(monkeypatch, datetime(2026, 10, 16, 17, 0, tzinfo=BRT))
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 18, 5, tzinfo=BRT))  # revisão 2026-12-11: corte AFTER_FIM 18:00 (era 17:00)
     c = _conn()
     _lastreada(c)
     p = _payload("PETR4", SEXTA_VENC, "PETRG380", 3.0, 41.0)
@@ -144,7 +148,7 @@ def test_vencimento_segue_consumindo_o_teto_como_antes(monkeypatch):
     MANTIDO (o D2 de plano-operador-entrada-e-modos.md fala em 'MESMO maxOpsDia'
     e a ordem era não mudar decisão de produto). Este teste trava o status quo e
     deve ser invertido se o Alex decidir remover."""
-    fixar_instante(monkeypatch, datetime(2026, 10, 16, 17, 0, tzinfo=BRT))
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 18, 5, tzinfo=BRT))  # revisão 2026-12-11: corte AFTER_FIM 18:00 (era 17:00)
     c = _conn()
     _lastreada(c)
     antes = agent._ops_today(db.kv_get(c, "agent", {}, user_id="u1"))
@@ -156,7 +160,7 @@ def test_vencimento_segue_consumindo_o_teto_como_antes(monkeypatch):
 
 # ---- 10: custo --------------------------------------------------------------
 def test_duas_opcoes_do_mesmo_ativo_um_snapshot(monkeypatch):
-    fixar_instante(monkeypatch, datetime(2026, 10, 16, 17, 0, tzinfo=BRT))
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 18, 5, tzinfo=BRT))  # revisão 2026-12-11: corte AFTER_FIM 18:00 (era 17:00)
     c = _conn()
     _seed(c, opts=[_legado("PETRH380"), _legado("PETRH390")])
     chamadas = []

@@ -713,9 +713,14 @@ async def _option_quotes(option_quotes_getter, opts: list) -> dict:
 def vencimento_liquidavel(expiration: str, agora) -> bool:
     """R7 (quick 261211-psj, 2026-12-11): a opção vencida já pode ser liquidada?
     Vencimento passado: sim. NO DIA do vencimento: só a partir do FECHAMENTO do
-    pregão (`pregao.FECHAMENTO`, 16:55) — antes disso o contrato ainda negocia e
-    o único spot disponível é o da véspera. Vencimento futuro: não.
+    pregão — antes disso o contrato ainda negocia e o único spot disponível é o
+    da véspera. Vencimento futuro: não.
 
+    Revisão adversarial (2026-12-11): o corte do próprio dia é `pregao.AFTER_FIM`
+    (18:00), NÃO `FECHAMENTO` (16:55). O ciclo roda fora do pregão (`/api/cycle`,
+    run-now, laço com `B3_AFTER_MARKET`) e o candle diário do dia do vencimento é
+    "vela em formação" até o after-market acabar: às 16:56 o close ainda é
+    parcial e a liquidação é irreversível. Depois das 18:00 o candle é o final.
     Incidente: o sistema registrou "COMPRA a R$ 0,00" às 10:00 do próprio dia do
     vencimento, com o `underlyingPrice` da cadeia (fechamento da véspera)."""
     from . import pregao as _pregao  # import local: pregao não importa agent
@@ -724,7 +729,7 @@ def vencimento_liquidavel(expiration: str, agora) -> bool:
     if exp < hoje:
         return True
     if exp == hoje:
-        return (agora.hour, agora.minute) >= _pregao.FECHAMENTO
+        return (agora.hour, agora.minute) >= _pregao.AFTER_FIM
     return False
 
 
@@ -740,7 +745,8 @@ def fechamento_do_dia(candles, data: str):
     return None
 
 
-async def _fechamento_vencimento(snapshot_getter, underlying: str, expiration: str, cache: dict):
+async def _fechamento_vencimento(snapshot_getter, underlying: str, expiration: str, cache: dict,
+                                 hoje: str = ""):
     """Fechamento diário do ativo-objeto NA DATA DO VENCIMENTO, pelo
     `snapshot_getter` do ciclo (produção: `main._snapshot_para_trailing` →
     `technical_snapshot.get`, o mesmo STU/candle_cache — nenhuma fonte nova,
@@ -759,6 +765,11 @@ async def _fechamento_vencimento(snapshot_getter, underlying: str, expiration: s
         cache[underlying] = snap
     snap = cache[underlying]
     if not isinstance(snap, dict):
+        return None
+    # Revisão adversarial (2026-12-11): no PRÓPRIO dia do vencimento, snapshot servido
+    # do cache velho (`cacheStatus == "stale"`, delta falhou) pode trazer o close
+    # parcial do dia — não liquida. Vencimento passado usa candle já final.
+    if str(expiration)[:10] == str(hoje)[:10] and snap.get("cacheStatus") == "stale":
         return None
     return fechamento_do_dia(snap.get("candles"), expiration)
 
@@ -817,7 +828,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
             # tenta no próximo ciclo.
             _und = (pos.get("lastro") or {}).get("t") if isinstance(pos.get("lastro"), dict) else None
             _und = _und or pos.get("underlying")
-            ref = await _fechamento_vencimento(snapshot_getter, _und, str(exp), _cache_ref)
+            ref = await _fechamento_vencimento(snapshot_getter, _und, str(exp), _cache_ref, hoje)
             if ref is None:
                 _dd = "/".join(str(exp)[:10].split("-")[::-1][:2])
                 events.extend(_aviso_diario(
@@ -1605,7 +1616,12 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                 # só quando o servidor de fato executaria (executar + serverEnabled).
                 _tipo_fr = "stop" if breach_stop else "alvo"
                 _fr = q["frescor"]
-                marcos_barrados.append(pos["t"])
+                # Revisão adversarial (2026-12-11): só "fora do pregão corrente"/"sem
+                # carimbo" devolvem o intervalo do usuário (o dado novo pode chegar no
+                # próximo tick). "cotacao_atrasada" é dado válido porém velho: re-rodar a
+                # cada 300 s só queimaria a cota brapi (fatia agente transborda p/ reserva).
+                if _fr.get("motivo") != "cotacao_atrasada":
+                    marcos_barrados.append(pos["t"])
                 _txt_fr = (f"{pos['t']} com {motivo} (cotação R$ {skill_ref.num_br(price)}), mas "
                            f"{frescor.frase(_fr, q.get('source'))}. Nenhuma venda simulada foi feita: "
                            f"o {_tipo_fr} segue armado e o ciclo tenta de novo com cotação do pregão "

@@ -38,9 +38,11 @@ import { execucaoForaPregaoTxt, marcosPlanoTxt } from "./copy.js";
 import { hojeBRT, horaMinutoBRT } from "./evolucaoPosicao.js";
 import { reconciliarOperador } from "./reconciliarOperador.js";   // 261209-psh (M1/M3)
 
-// 261211-psj (2026-12-11): espelho de pregao.FECHAMENTO (server/app/pregao.py), o fim do pregão
-// contínuo. No dia do vencimento a opção só liquida a partir daqui (ver `avaliarOpcoesLocal`).
-const FECHAMENTO_PREGAO = "16:55";
+// 261211-psj (2026-12-11): espelho de pregao.AFTER_FIM (server/app/pregao.py), o fim do after-market.
+// No dia do vencimento a opção só liquida a partir daqui (ver `avaliarOpcoesLocal`). Revisão
+// adversarial: era 16:55 (FECHAMENTO), mas o candle diário do dia segue em formação até o after-market
+// acabar e a liquidação é irreversível.
+const FECHAMENTO_PREGAO = "18:00";
 
 // Normaliza a entrada do usuario igual ao servidor: sem espacos, MAIUSCULAS,
 // sem sufixo .SA, mantendo so A-Z0-9. Ex.: "petr4 " -> "PETR4".
@@ -2330,6 +2332,8 @@ function deviceStore() {
           let v = null;
           try {
             const t = await api.technicals(underlying);
+            // Revisão adversarial 261211-psj: no próprio dia, cache velho pode ter o close parcial.
+            if (t && t.cacheStatus === "stale" && exp === hoje) throw new Error("stale");
             const c = ((t && t.candles) || []).find((x) => String(x && x.date).slice(0, 10) === exp);
             if (c && typeof c.close === "number" && c.close > 0) v = c.close;
           } catch { v = null; }

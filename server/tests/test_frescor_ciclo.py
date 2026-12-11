@@ -282,3 +282,16 @@ def test_agent_continua_com_duas_chamadas_push_titulo():
     import pathlib
     src = (pathlib.Path(agent.__file__)).read_text()
     assert src.count("skill_ref.push_titulo(") == 2
+
+
+def test_cotacao_atrasada_nao_devolve_intervalo_do_usuario():
+    # Revisão adversarial 261211-psj: "cotacao_atrasada" (dado válido porém velho) barra o
+    # marco mas NÃO entra em `marcosBarrados` — senão o laço re-roda a cada 300 s e gasta cota.
+    c = _conn()
+    fr = frescor.avaliar(int((AGORA - timedelta(seconds=2000)).timestamp()), AGORA)
+    assert fr["motivo"] == "cotacao_atrasada"
+    r = _run(c, _getter(37.5, fr))
+    assert r["executed"] == 0 and r["cotacaoAtrasada"] == ["PETR4"]
+    assert r["marcosBarrados"] == []
+    assert any("segue armado" in e.get("text", "") for e in r["events"])
+    c.close()

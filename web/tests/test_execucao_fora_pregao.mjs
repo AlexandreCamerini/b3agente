@@ -202,10 +202,13 @@ for (const [rotulo, st] of [["fechado", { aberto: false, abertura: "10:00" }], [
 for (const [iso, rotulo, liquida] of [
   ["2026-10-16T01:00:00Z", "quinta 22:00 BRT (sexta 01:00 UTC)", false],
   ["2026-10-16T12:30:00Z", "sexta 09:30 BRT", false],
-  // 261211-psj (2026-12-11): 10:30 BRT do dia do vencimento NÃO liquida mais (era `true`); só após 16:55.
+  // 261211-psj (2026-12-11): 10:30 BRT do dia do vencimento NÃO liquida mais (era `true`); só após 18:00 (revisão adversarial; antes 16:55).
   ["2026-10-16T13:30:00Z", "sexta 10:30 BRT", false],
   ["2026-10-16T19:54:00Z", "sexta 16:54 BRT", false],
-  ["2026-10-16T20:00:00Z", "sexta 17:00 BRT", true],
+  // Revisão adversarial (2026-12-11): 17:00 deixou de liquidar (candle em formação); corte 18:00 (AFTER_FIM).
+  ["2026-10-16T20:00:00Z", "sexta 17:00 BRT", false],
+  ["2026-10-16T20:59:00Z", "sexta 17:59 BRT", false],
+  ["2026-10-16T21:00:00Z", "sexta 18:00 BRT", true],
 ]) {
   fixarRelogio(iso);
   try {
