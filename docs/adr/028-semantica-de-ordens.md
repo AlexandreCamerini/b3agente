@@ -242,3 +242,60 @@ replay do motor (`test_engine_t7_replay.py`) roda nas duas.
 - Ganho: um único lugar decide execução, com regra citada, versionada
   (`VERSAO_MOTOR`) e testada contra candles reais e contra um simulador
   consagrado.
+
+## 7. Adendo 2026-12-12: decisões do dono antes da Fase 2
+
+As seções 4 e 6 acima ficam como estavam (registro da Fase 1). Este adendo
+fecha as pendências que o dono decidiu; a fonte é `DECISIONS.md`
+(2026-12-12, "Motor de Decisão: decisões do dono antes da Fase 2").
+
+| Pendência | Decisão | Efeito no motor (Fase 2) |
+|---|---|---|
+| A9: salvar sem cotação válida | Grava com geometria válida e marca "não validado contra cotação"; revalida no 1º ciclo com cotação válida e, se o stop estiver do lado errado, avisa e não executa | `validar_ordem_ao_salvar` deixa de devolver 409 por falta de cotação |
+| §4.2 watchdog | Limiar único de 750 s, igual a `saude_laco` | o padrão de 600 s sai; fronteira igual à de produção (`hb_ha_s < 750` = vivo): 749 s vivo, 750 s degradado |
+| §4.4 R7 estrito × "≥" | Estrito (OC 055/2026-VNC, Anexo 3, nota 1); "≥" descartado | sem mudança: o motor já é estrito; deixa de ser pendência do juiz |
+| Q1 executor × `serverEnabled` | Stop/alvo para toda conta Operador com marcos; `serverEnabled` só para entrada | regra do executor da Fase 2 |
+| Q2 idade da cotação | 900 s, com registro da idade e da fonte em cada execução | revisão com dados de 1 a 2 pregões |
+| Calendário | `app.pregao` é a fonte de runtime; o motor recebe o calendário injetado; `boris_engine/calendario.py` é referência de teste | guardião da grade completa dentro da janela de vigências cadastradas |
+| Corte do vencimento | Fim do call + 60 min (19:00 no inverno, 18:00 no verão) | o padrão `corte_vencimento=time(18, 0)` de `decidir` sai |
+| Fase 5, paridade `deviceStore` | O ciclo local `deviceStore.cycle` fica como está | sem remoção na Fase 2 |
+
+Estilo de exercício por série, túnel e opções semanais continuam
+`[a confirmar]` até a Fase 3, com a regra conservadora.
+
+### 7.1 Pesquisa das regras B3 `[a confirmar]` (12/12/2026, fontes oficiais)
+
+Pesquisa com verificação adversarial independente; cada fonte foi baixada e lida.
+
+- **Valor mínimo de R$ 0,01 no exercício automático: não está no texto vigente.**
+  O Manual de Procedimentos Operacionais de Negociação (alteração 44,
+  01/07/2026, OC 038/2026-VNC, item 3.2.6, II) exige referência "superior"
+  ao strike na call e "inferior" na put. Os contratos de opção sobre ação,
+  unit, fundo e BDR (OC 007/2026-VPC, cláusula 2.2) falam em diferença
+  "positiva". O OC 006/2026-VPC (semanais) e o OC 055/2026-VNC, Anexo 3,
+  nota 1, dizem o mesmo. O R$ 0,01 dos contratos é a variação mínima de
+  preço, não critério de exercício. Com preço e strike em centavos, o efeito
+  prático coincide com a regra de 2021 (notícia B3 de 20/04/2021, superada).
+  Diferença zero não é exercida, o que confirma a regra estrita da §7.
+- **Preço de referência:** último negócio da sessão regular no dia do
+  vencimento; sem negócio no dia, o fechamento da última sessão com negócio.
+  No caso normal coincide com o fechamento do call de fechamento, que é o que
+  o motor e a produção usam (fechamento diário do ativo-objeto na data do
+  vencimento). Diferença restante para a Fase 3: produção hoje não liquida
+  sem o candle do dia (fail-closed); a regra da B3 usaria o último fechamento
+  com negócio.
+- **Percentual mínimo:** não existe para opção dentro do dinheiro. A
+  "variação percentual permitida" é teto do contrary exercise de opção fora do
+  dinheiro.
+- **Grade de verão americano de 2027: não publicada.** Em 12/12/2026, o
+  último ofício de grade do mercado à vista é o OC 055/2026-VNC (que revogou e
+  substituiu o OC 050/2026-VNC). Os ofícios de verão anteriores saíram em
+  18/02/2025 e 24/02/2026; espera-se o de 2027 entre fevereiro e início de
+  março (inferência, não regra). Até lá vale o envelope `a_confirmar` de
+  `app.pregao`, com aviso, a partir de 15/03/2027.
+
+Fontes: MPO de Negociação da B3
+(`b3.com.br/data/files/CF/D0/64/95/753D0A105BF9020AAC094EA8/MPO%20de%20Negociacao%20da%20B3.pdf`);
+OC 007/2026-VPC; OC 006/2026-VPC; OC 055/2026-VNC; OC 057/2026-VNC; página
+de produto "Opções sobre Ações"; listagem "Ofícios e comunicados" consultada em
+12/12/2026.
