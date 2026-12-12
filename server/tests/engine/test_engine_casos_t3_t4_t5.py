@@ -333,6 +333,16 @@ def test_t4_empate_e_sem_exercicio_regra_estrita():
     assert d.evento is Evento.VENCIMENTO_SEM_EXERCICIO
 
 
+def test_t4_a11_cotacao_do_meio_do_call_de_fechamento_nao_e_fechamento():
+    """Vencimento 04/12 (inverno): contínuo até 17:55, call até 18:00. Cotação
+    de 17:56 ou 17:55:00 exato é do meio do leilão e pode inverter o exercício."""
+    for as_of in (dt(4, 17, 55), dt(4, 17, 56), dt(4, 17, 59, 59)):
+        ds = decidir(est_t4(), fech(36.50, as_of), dt(4, 18, 0, 0), CAL)
+        assert [(d.acao, d.motivo) for d in ds] == [(Acao.ENFILEIRAR, "sem_fechamento_do_dia")]
+    [d] = decidir(est_t4(), fech(36.50, dt(4, 18, 0)), dt(4, 18, 0, 0), CAL)
+    assert d.motivo == "proposto_aguarda_juiz"
+
+
 def test_t4_cotacao_das_16_00_nao_e_fechamento():
     ds = decidir(est_t4(), fech(34.38, dt(4, 16, 0)), dt(4, 18, 0, 0), CAL)
     assert [(d.acao, d.motivo) for d in ds] == [(Acao.ENFILEIRAR, "sem_fechamento_do_dia")]

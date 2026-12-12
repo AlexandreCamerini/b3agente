@@ -7,7 +7,7 @@ D-08: o corte do vencimento é 18:00 BRT (parâmetro `corte`, alinhado a
 `pregao.AFTER_FIM`, decisão do Alex de 2026-12-12). Contexto oficial (OC
 055/2026-VNC Anexo 3): exercício automático a partir de 19:15 e séries
 vincendas encerram 16:45; o motor NÃO modela esses horários, só exige
-fechamento do dia do vencimento (as_of >= fim do contínuo daquele dia).
+fechamento do dia do vencimento (as_of >= fim do call de fechamento daquele dia).
 
 ATRIBUICAO é decisão SEM EFEITO, "proposta, aguarda o juiz de opções (Fase 3)":
 contradiz o ADR-023 D1/D2 (opção lastreada sem exercício simulado); o registro
@@ -107,7 +107,10 @@ def avaliar_vencimento(ordem: Ordem, pos: PosicaoOpcao | None,
     if a.date() == pos.vencimento and a.time() < corte:
         return ResultadoVencimento(Acao.ENFILEIRAR, "antes_do_fim_do_pregao")
 
-    fim = calendario.fim_continuo(pos.vencimento)
+    # A11: fechamento = cotação a partir do FIM DO CALL de fechamento (o preço
+    # oficial sai do leilão); cotação do meio do call (17:55-18:00 no inverno)
+    # pode inverter exercício e não exercício.
+    fim = calendario.fim_call(pos.vencimento)
     c = cot_subjacente
     if (c is None or fim is None or c.as_of is None or c.as_of.tzinfo is None
             or c.as_of.astimezone(BRT).date() != pos.vencimento

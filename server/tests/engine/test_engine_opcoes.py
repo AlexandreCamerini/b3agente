@@ -125,7 +125,12 @@ def test_antes_do_dia():
 
 
 def test_corte_parametrizavel():
-    r = venc(pos(), fechamento(34, dt(4, 17, 56)), dt(4, 17, 56), corte=time(17, 55))
+    # NOTA (revisão A11): o teste antigo usava corte 17:55 com fechamento
+    # carimbado 17:56 (meio do call); fechamento agora exige as_of >= fim do
+    # call (18:00). O corte segue parametrizável, aqui para depois das 18:00.
+    r = venc(pos(), fechamento(34), dt(4, 18, 0), corte=time(18, 30))
+    assert r.motivo == "antes_do_fim_do_pregao"
+    r = venc(pos(), fechamento(34), dt(4, 18, 30), corte=time(18, 30))
     assert r.evento is Evento.VENCIMENTO_SEM_EXERCICIO
     assert venc(pos(), fechamento(34), dt(4, 17, 59, 59)).motivo == "antes_do_fim_do_pregao"
 

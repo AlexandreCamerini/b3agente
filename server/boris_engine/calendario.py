@@ -218,3 +218,9 @@ class CalendarioB3:
     def fim_continuo(self, d: date) -> datetime | None:
         g = self.grade(d)
         return None if g is None else datetime.combine(d, g.continuo_fim, tzinfo=BRT)
+
+    def fim_call(self, d: date) -> datetime | None:
+        """Fim do call de fechamento (A11): o preço de fechamento oficial só
+        existe depois dele."""
+        g = self.grade(d)
+        return None if g is None else datetime.combine(d, g.call_fim, tzinfo=BRT)
