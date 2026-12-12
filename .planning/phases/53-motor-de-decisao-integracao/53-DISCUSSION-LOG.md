@@ -9,6 +9,8 @@
 
 **Nenhuma resposta do Alex nesta sessão.** O `AskUserQuestion` foi bloqueado pelo hook de sessão autônoma ("escolha a opção mais conservadora e reversível e registre"). A coluna "Selected" marca a escolha provisória do Claude, registrada em `DECISIONS.md`.
 
+**Confirmação (2026-12-12):** o Alex respondeu "Confirmo todas": D-01..D-09 aceitas como marcadas, sem troca.
+
 ---
 
 ## Ativação e rollback

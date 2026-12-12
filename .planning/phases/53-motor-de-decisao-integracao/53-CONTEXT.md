@@ -1,15 +1,15 @@
 # Phase 53: Motor de Decisão — Fase 2: integração - Context
 
 **Gathered:** 2026-12-12
-**Status:** Ready for planning, com decisões PROVISÓRIAS (ver nota abaixo)
+**Status:** Ready for planning (D-01..D-09 confirmadas pelo Alex em 2026-12-12)
 
 > **Nota de origem.** A sessão foi aberta com `/gsd-discuss-phase 53`, mas o
 > hook de sessão autônoma bloqueou o `AskUserQuestion` ("não pergunte; escolha
 > a opção mais conservadora e reversível e registre"). As decisões D-01..D-08
 > (e D-09) abaixo são a escolha conservadora de cada área em aberto, registradas também
-> em `DECISIONS.md` (2026-12-12, "Fase 53, decisões provisórias"). **O Alex
-> confirma ou troca cada uma antes do `/gsd-plan-phase 53`.** As decisões
-> herdadas (seção "Travadas antes desta fase") NÃO são provisórias.
+> em `DECISIONS.md` (2026-12-12, "Fase 53, decisões provisórias"). **Confirmadas
+> todas, sem troca, pelo Alex em 2026-12-12 ("Confirmo todas"), incluindo o
+> trade-off da D-09.** Agora valem como travadas, igual às herdadas.
 
 <domain>
 ## Phase Boundary
@@ -58,7 +58,7 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
 - **H-08:** R7 estrita (sem "≥"); watchdog 750 s e `saude_laco` delegando ao
   motor são Fase 4; ATRIBUIÇÃO e R6 atômica são Fase 3.
 
-### Ativação e rollback (PROVISÓRIA)
+### Ativação e rollback (confirmada)
 - **D-01:** chave operacional `B3_MOTOR_EXECUTOR` lida ao vivo (mesmo padrão da
   válvula de `frescor.max_idade_s`), com três valores:
   - `off` (padrão, e valor do deploy): produção idêntica a F10-20261212-01. Só
@@ -83,7 +83,7 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
   nominada). Divergência consciente do prompt de origem ("remover os caminhos
   duplicados"), registrada.
 
-### Quais caminhos migram (PROVISÓRIA)
+### Quais caminhos migram (confirmada)
 - **D-04:** só A1 (stop e alvo de ação, `_gatilho_saida` + `store.sell` no
   `_run_cycle_inner`) passa a decidir via `decidir` nesta fase. Ficam como
   estão, todos já só no loop e já com o portão de frescor da quick 0.5:
@@ -94,7 +94,7 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
   A lista de exceções da grep (D-03) nomeia exatamente esses sítios e as rotas
   manuais (`/api/buy`, `/api/sell`, opções, lastreadas, collar).
 
-### Trailing e alvo dinâmico (PROVISÓRIA)
+### Trailing e alvo dinâmico (confirmada)
 - **D-05:** o cálculo continua no `app` (`nivel_trailing`, gestão padrão,
   `avaliar_alvo_dinamico`, ADR-016), rodando no loop ANTES de montar as
   `Ordem`s. Cada catraca que grava stop (ou extensão de alvo) regrava também a
@@ -103,7 +103,7 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
   `VERSAO_MOTOR` por causa disso. O alvo dinâmico decide estender antes do
   `decidir`, preservando a semântica de hoje (estende em vez de vender).
 
-### Gatilhos HTTP e PUT (PROVISÓRIA)
+### Gatilhos HTTP e PUT (confirmada)
 - **D-06:** com `on`, `/api/cycle`, `/api/agent/run-now` e o ciclo imediato de
   buy/sell/PUT/collar/lastreadas só acordam o loop daquele usuário
   (`asyncio.Event` por escopo), furando o gate `intervalMin`/`LAST_USER_RUN` uma
@@ -120,7 +120,7 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
   Sempre regrava `criada_em` quando o gatilho muda. Resposta < 1 s, provada por
   teste com getter de rede que falha se chamado.
 
-### Insumos da cotação e persistência (PROVISÓRIA)
+### Insumos da cotação e persistência (confirmada)
 - **D-08:** zero requisição nova à brapi ou ao Yahoo (orçamento de 15k/mês,
   ADR-010 decisão 3). `abertura`, `minima` e `maxima` saem dos campos que o
   payload já traz, retidos de forma aditiva nos mapeadores (`asOf` já retido
@@ -137,7 +137,7 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
   `hora_gatilho=None` com motivo. A série 5m truncada do Yahoo no inverno
   (17:00–17:55) leva, pela idade, a ENFILEIRAR: aceito.
 
-### Venda coberta em A1 (PROVISÓRIA)
+### Venda coberta em A1 (confirmada)
 - **D-09:** o executor SEMPRE preenche `EstadoMotor.posicoes_opcao` com as CALLs
   vendidas abertas e NUNCA preenche `perna_vinculada_id` nesta fase. Efeito
   (A6 do ADR-028): em `on`, stop/alvo de ação com CALL vendida aberta sobre o
@@ -151,7 +151,7 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
 - Nesta fase o `EstadoMotor` não leva ordens VENCIMENTO (A3/A4 ficam no legado):
   o corte de H-06 só volta a importar na Fase 3.
 
-### Modo sombra: divergências esperadas e isolamento (PROVISÓRIA, parte de D-01/D-02)
+### Modo sombra: divergências esperadas e isolamento (confirmada, parte de D-01/D-02)
 - Divergências conhecidas antes de qualquer pregão, que NÃO contam contra o
   critério de virada da D-02 (ficam rotuladas na trilha de sombra):
   1. Conta em Modo Operador com marcos e sem `serverEnabled` (H-01): o motor
