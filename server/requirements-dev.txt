@@ -1,0 +1,14 @@
+# Dependências SÓ de desenvolvimento/oráculo da Fase 52 (Motor de Decisão):
+# oráculos T7/T8 (nautilus_trader, exchange_calendars) e cobertura de linhas.
+#
+# - NÃO é lido pelo Railway/Nixpacks: o build de produção usa requirements.txt.
+# - NÃO instalar na venv compartilhada server/.venv (D-12); use uma venv lateral.
+# - nautilus_trader é LGPL-3.0-or-later: existe só como oráculo de teste, nunca
+#   importado por server/app nem por boris_engine.
+# - Versões MEDIDAS na instalação de 2026-12-12 (52-RESEARCH-VENV §2), não
+#   escritas de memória.
+pytest==9.2.0
+pytest-cov==7.1.0
+coverage==7.18.0
+exchange_calendars==4.13.4
+nautilus_trader==1.231.0
