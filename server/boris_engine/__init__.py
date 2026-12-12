@@ -37,6 +37,7 @@ from .regras import (
 )
 from .idempotencia import chave_idempotencia
 from .decidir import decidir
+from .watchdog import avaliar_watchdog, segundos_sem_tick, severidade_snapshot
 from .calendario import (
     CalendarioB3,
     Grade,
@@ -55,6 +56,9 @@ __all__ = [
     "validar_ordem_ao_salvar",
     "chave_idempotencia",
     "decidir",
+    "avaliar_watchdog",
+    "segundos_sem_tick",
+    "severidade_snapshot",
     "CalendarioB3",
     "Grade",
     "GRADE_INVERNO_EUA",
