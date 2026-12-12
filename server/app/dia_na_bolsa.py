@@ -178,7 +178,9 @@ def registrar_vistos(conn, uid: str, tickers: list, origem: str,
 # 17:20, não 17:15: o snapshot de fechamento ocupa [17:05, 17:15) e o Yahoo tem
 # cerca de 15 min de atraso; "por volta das 17:15" (D-12) vira 17:20 para que a
 # barra de hoje já esteja finalizada quando o job pedir. O texto do convite
-# mantém "17:15" como horário aproximado prometido ao usuário.
+# mantinha "17:15" como horário aproximado; desde 2026-12-12 (quick 261212-men,
+# REGRA-02) o convite NÃO promete hora ("logo após o fechamento"), porque no
+# inverno o push sai às 18:20.
 # NOTA 2026-12-12 (quick 261212-men): os horários 17:xx desta nota são do VERÃO.
 #
 # 2026-12-12 (quick 261212-men): as janelas deixam de ser fixas — cada uma mantém

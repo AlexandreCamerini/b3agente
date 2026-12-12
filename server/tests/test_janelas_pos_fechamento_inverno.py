@@ -119,3 +119,17 @@ def test_brapi_janela_mensal_pega_a_maior_grade(monkeypatch):
     assert brapi_budget._janela_pregao_s() == 28500            # 10:00-17:55
     monkeypatch.setenv("B3_AFTER_MARKET", "1")
     assert brapi_budget._janela_pregao_s() == 28800            # 10:00-18:00 (after de verão)
+
+
+def test_convite_do_resumo_nao_promete_hora_fixa():
+    """2026-12-12 (REGRA-02/CONSUMIDORES-01): o convite e o rótulo da Config
+    diziam 17:15 o ano todo; no inverno o push sai às 18:20. Sem hora fixa,
+    nos dois modos e no espelho do front (paridade skill_ref <-> copy.js)."""
+    import pathlib
+    from app import skill_ref
+    fonte = pathlib.Path(skill_ref.__file__).read_text(encoding="utf-8")
+    copy_js = (pathlib.Path(skill_ref.__file__).parents[2] / "web" / "src" / "copy.js").read_text(encoding="utf-8")
+    for texto in (fonte, copy_js):
+        assert "resumo às 17:15" not in texto
+        assert "Resumo do fechamento (17:15)" not in texto
+        assert "Quer receber este resumo logo após o fechamento" in texto
