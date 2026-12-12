@@ -2029,7 +2029,7 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
     09:15), lendo do `candle_cache` sem custo de rede.
     Fase 10: o mesmo laço arma a ponte gatilho→put — hook próprio, gate próprio (`B3_PUT_BRIDGE_HHMM`, default 09:30), lendo o Radar já armazenado, sem custo de rede extra e sem scheduler novo.
     Fase 11: o mesmo laço avança o ciclo de vida das sugestões de put — hook próprio, gate próprio (`B3_PUT_LIFECYCLE_HHMM`, default 09:45), lendo o cache de candles, sem custo de rede e sem scheduler novo.
-    quick 261013-u7w: o mesmo laço grava o snapshot de fechamento do patrimônio de cada conta (`snapshot_diario`, janela 17:05-17:15 BRT de dia de pregão) — hook próprio, fora do kill-switch, usa o `quotes_getter` do laço (um lote por tick)."""
+    quick 261013-u7w: o mesmo laço grava o snapshot de fechamento do patrimônio de cada conta (`snapshot_diario`, janela relativa ao fim do call do dia — verão 17:05-17:15, inverno 18:05-18:15 BRT — de dia de pregão) — hook próprio, fora do kill-switch, usa o `quotes_getter` do laço (um lote por tick)."""
     interval = interval_s or int(os.environ.get("B3_AGENT_INTERVAL_S") or INTERVAL_S_DEFAULT)
     # 260824-kc2: preferência por classe de push. Import local (padrão do
     # arquivo, ex.: `_alertar_kill_switch` e os hooks abaixo) e FORA do
@@ -2128,13 +2128,13 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                 await put_lifecycle.maybe_run(conn)
             except Exception as e:  # noqa: BLE001 — o ciclo de vida nunca derruba o laço
                 print(f"[put-lifecycle] hook do scheduler falhou: {e}")
-            # quick 261013-u7w (2026-10-13): snapshot de FECHAMENTO do patrimônio de cada conta — janela [17:05, 17:15) BRT de dia de pregão, contas pendentes retentadas a cada tick. FORA do gate de kill-switch e de in_market_hours de propósito: mede, nunca executa ordem, e o pregão intraday já fechou às 16:55. `try/except` PRÓPRIO: nenhuma falha daqui chega ao heartbeat nem ao ciclo de stop/alvo.
+            # quick 261013-u7w (2026-10-13): snapshot de FECHAMENTO do patrimônio de cada conta — janela [fim do call+5, +15) BRT de dia de pregão (verão 17:05–17:15, inverno 18:05–18:15; quick 261212-men), contas pendentes retentadas a cada tick. FORA do gate de kill-switch e de in_market_hours de propósito: mede, nunca executa ordem, e o pregão intraday já fechou (fim do contínuo do dia, 16:55 verão / 17:55 inverno). `try/except` PRÓPRIO: nenhuma falha daqui chega ao heartbeat nem ao ciclo de stop/alvo.
             try:
                 from . import snapshot_diario  # import local: sem ciclo de import
                 await snapshot_diario.maybe_run(conn, quotes_getter)
             except Exception as e:  # noqa: BLE001 — o snapshot nunca derruba o laço
                 print(f"[snapshot-diario] hook do scheduler falhou: {e}")
-            # Fase 51 (51-05): card "Seu dia na bolsa" — depois do snapshot de fechamento de propósito (o job espera o ponto da carteira até 17:40). FORA do gate de kill-switch e de in_market_hours: mede e avisa, nunca executa ordem. `try/except` PRÓPRIO: nenhuma falha daqui chega ao heartbeat nem ao ciclo de stop/alvo.
+            # Fase 51 (51-05): card "Seu dia na bolsa" — depois do snapshot de fechamento de propósito (o job espera o ponto da carteira até fim do call+40: 17:40 no verão, 18:40 no inverno). FORA do gate de kill-switch e de in_market_hours: mede e avisa, nunca executa ordem. `try/except` PRÓPRIO: nenhuma falha daqui chega ao heartbeat nem ao ciclo de stop/alvo.
             try:
                 from . import dia_na_bolsa  # import local: sem ciclo de import
                 await dia_na_bolsa.maybe_run(conn)
@@ -2487,7 +2487,7 @@ def status_snapshot(conn, interval_s: int = None) -> dict:
                 "avaliacaoAnalises": {"porDia": 1},
                 "aquecimentoFundamentos": {"porDia": 1},
                 # ADITIVA 2026-10-13 (quick 261013-u7w): janela [hhmm, ate) e se o intervalo do laço cabe nela.
-                "snapshotDiario": {"hhmm": snapshot_diario.janela_hhmm(), "ate": "17:15", "diaUtil": True,
+                "snapshotDiario": {"hhmm": snapshot_diario.janela()[0], "ate": snapshot_diario.janela()[1], "diaUtil": True,
                                    "intervaloOk": snapshot_diario.intervalo_ok()},
             },
         },

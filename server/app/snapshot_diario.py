@@ -8,9 +8,12 @@ de pregao, UM ponto de fechamento por conta, calculado por regra deterministica
 
 Contrato (resumo das decisoes D1-D7 do CONTEXT):
 
-  * Janela [HHMM, 17:15) BRT de dia de pregao (`pregao.is_trading_day`), HHMM
-    default 17:05. O limite 17:15 e o fim do orcamento da brapi
-    (`brapi_budget._ORCAMENTO_FIM`): depois disso o getter nao teria cotacao.
+  * Janela [HHMM, FIM) BRT de dia de pregao (`pregao.is_trading_day`), RELATIVA
+    AO FIM DO CALL DO DIA (2026-12-12, quick 261212-men): HHMM default = fim do
+    call + 5 min, FIM = fim do call + 15 min. Verao americano [17:05, 17:15),
+    inverno [18:05, 18:15) (OC 055/2026-VNC: contínuo até 17:55, call até
+    18:00). O FIM e o fim do orcamento da brapi (`brapi_budget.em_pregao`):
+    depois disso o getter nao teria cotacao.
   * Cada tick da janela processa so as contas AINDA NAO gravadas no dia (kv
     `snapshotDiarioFeitas`, sobrevive a reinicio). Conta pulada por ticker sem
     cotacao ou por excecao individual volta no tick seguinte.
@@ -27,7 +30,7 @@ Contrato (resumo das decisoes D1-D7 do CONTEXT):
     (decisao do orquestrador, 2026-10-13, quick 261013-u7w).
   * Posicoes e caixa sao lidos juntos, sem `await` entre a leitura e o upsert:
     o ponto e o patrimonio "na hora da gravacao", nao garantidamente a carteira
-    de 16:55 (existem caminhos que executam fora do pregao — ver SUMMARY).
+    do fim do continuo do dia (existem caminhos que executam fora do pregao — ver SUMMARY).
 """
 import asyncio
 import math
@@ -42,10 +45,17 @@ JOB_NOME = "snapshotDiario"
 K_LAST_RUN = "snapshotDiarioLastRun"      # kv global: data do dia FECHADO
 K_FEITAS = "snapshotDiarioFeitas"         # kv global: {"data", "escopos": [...]}
 K_TENTATIVA = "snapshotDiarioTentativa"   # kv global: data do ultimo dia com tick
+# Deslocamentos em minutos a partir do FIM DO CALL do dia (premissa 2026-12-12,
+# DECISIONS.md): inicio padrao +5, fim +15, piso do override -5 (fim do continuo).
+DESLOC_INICIO_MIN = 5
+DESLOC_FIM_MIN = 15
+DESLOC_PISO_MIN = -5
+# LEGADO: valores da grade de VERAO (17:00 de fim de call), so como referencia;
+# nenhum codigo le estas tres. Use hhmm_default(d) / inicio_min(d) / fim(d).
 HHMM_DEFAULT = "17:05"
-INICIO_MIN = pregao.FECHAMENTO            # (16, 55): antes disso seria valor intraday
-FIM = (17, 15)                            # = brapi_budget._ORCAMENTO_FIM
-INTERVALO_MAX_S = 300                     # W2: >= 2 ticks em [17:05, 17:15)
+INICIO_MIN = (16, 55)
+FIM = (17, 15)
+INTERVALO_MAX_S = 300                     # W2: >= 2 ticks na janela de 10 min
 INTERVALO_DEFAULT_S = 300                 # = agent.INTERVAL_S_DEFAULT (sem importar agent)
 BRT = timezone(timedelta(hours=-3))
 MAX_TICKERS_SEM_COTACAO = 20
@@ -66,20 +76,43 @@ def _agora() -> datetime:
     return datetime.now(BRT)
 
 
-def _hhmm() -> str:
-    raw = (os.environ.get("B3_SNAPSHOT_DIARIO_HHMM") or HHMM_DEFAULT).strip()
+def inicio_min(d) -> tuple:
+    """Piso do override por env: fim do continuo do dia (antes seria valor
+    intraday). Verao 16:55; inverno e envelope 17:55."""
+    return pregao.apos_fim_call(d, DESLOC_PISO_MIN)
+
+
+def fim(d) -> tuple:
+    """Fim (exclusivo) da janela = fim do orcamento da brapi do dia."""
+    return pregao.apos_fim_call(d, DESLOC_FIM_MIN)
+
+
+def hhmm_default(d) -> str:
+    return "%02d:%02d" % pregao.apos_fim_call(d, DESLOC_INICIO_MIN)
+
+
+def _hhmm(now: Optional[datetime] = None) -> str:
+    d = (now or _agora()).date()
+    padrao = hhmm_default(d)
+    raw = (os.environ.get("B3_SNAPSHOT_DIARIO_HHMM") or padrao).strip()
     try:
         h, m = raw.split(":")
         h, m = int(h), int(m)
         assert 0 <= h <= 23 and 0 <= m <= 59
-        assert INICIO_MIN <= (h, m) < FIM
+        assert inicio_min(d) <= (h, m) < fim(d)
         return f"{h:02d}:{m:02d}"
-    except Exception:  # noqa: BLE001 — invalido ou fora de [16:55, 17:15) cai no default
-        return HHMM_DEFAULT
+    except Exception:  # noqa: BLE001 — invalido ou fora da faixa do dia cai no default do dia
+        return padrao
 
 
-def janela_hhmm() -> str:
-    return _hhmm()
+def janela_hhmm(now: Optional[datetime] = None) -> str:
+    return _hhmm(now)
+
+
+def janela(now: Optional[datetime] = None) -> tuple:
+    """(hhmm, ate) da janela do dia — o status do agente usa este par."""
+    now = now or _agora()
+    return _hhmm(now), "%02d:%02d" % fim(now.date())
 
 
 def enabled() -> bool:
@@ -95,16 +128,17 @@ def intervalo_ok() -> bool:
 
 
 def _alvo(now: datetime) -> datetime:
-    hh, mm = _hhmm().split(":")
+    hh, mm = _hhmm(now).split(":")
     return now.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
 
 
 def _fim(now: datetime) -> datetime:
-    return now.replace(hour=FIM[0], minute=FIM[1], second=0, microsecond=0)
+    h, m = fim(now.date())
+    return now.replace(hour=h, minute=m, second=0, microsecond=0)
 
 
 def should_run(now: Optional[datetime] = None, last_date: Optional[str] = None) -> bool:
-    """PURA: dia de pregao, dentro de [HHMM, 17:15) e dia ainda aberto. Aceita
+    """PURA: dia de pregao, dentro de [HHMM, fim) do dia e dia ainda aberto. Aceita
     QUALQUER tick da janela (nao so o primeiro): e o que permite retentar."""
     now = now or _agora()
     if not pregao.is_trading_day(now.date()):
@@ -113,7 +147,7 @@ def should_run(now: Optional[datetime] = None, last_date: Optional[str] = None) 
 
 
 def deve_fechar(now: Optional[datetime] = None, last_date: Optional[str] = None) -> bool:
-    """PURA: dia de pregao, janela encerrada (>= 17:15) e dia ainda aberto."""
+    """PURA: dia de pregao, janela encerrada (>= fim do dia) e dia ainda aberto."""
     now = now or _agora()
     if not pregao.is_trading_day(now.date()):
         return False

@@ -222,15 +222,20 @@ def test_j15_fechamento_substitui_ponto_app_de_hoje():
     assert len(s) == 1 and s[0]["origem"] == "fechamento" and s[0]["patrimonio"] == 1000.0
 
 
+# NOTA 2026-12-12 (quick 261212-men): a janela agora depende da grade do DIA. Sem
+# instante, o resultado dependeria da estação do relógio real (hoje é inverno,
+# default 18:05) — estes guardiões passam `now` de HOJE (2026-10-13, verão
+# confirmado). Asserções intactas; o inverno é coberto em
+# test_janelas_pos_fechamento_inverno.py.
 @pytest.mark.parametrize("valor", ["abc", "16:00", "17:15", "17:20", "25:99", ""])
 def test_j16_hhmm_invalido_ou_fora_da_janela_cai_no_default(monkeypatch, valor):
     monkeypatch.setenv("B3_SNAPSHOT_DIARIO_HHMM", valor)
-    assert sd.janela_hhmm() == "17:05"
+    assert sd.janela_hhmm(now=dt(12, 0)) == "17:05"
 
 
 def test_j16_hhmm_valido_vale(monkeypatch):
     monkeypatch.setenv("B3_SNAPSHOT_DIARIO_HHMM", "17:10")
-    assert sd.janela_hhmm() == "17:10"
+    assert sd.janela_hhmm(now=dt(12, 0)) == "17:10"
     assert sd.should_run(dt(17, 6), None) is False and sd.should_run(dt(17, 10), None) is True
 
 
@@ -325,6 +330,9 @@ def test_j24_feitas_de_ontem_e_ignorado():
 
 
 def test_j25_intervalo_do_laco_cabe_na_janela(monkeypatch):
+    # 2026-12-12 (quick 261212-men): relógio fixado em HOJE (verão); sem isso o
+    # status lê a grade do dia real (inverno: 18:05–18:15) e a asserção 17:05/17:15 quebra.
+    monkeypatch.setattr(sd, "_agora", lambda: dt(12, 0))
     c = _conn(); _seed(c, "u1", 1)
     assert agent.status_snapshot(c, interval_s=60)["jobs"]["janelas"]["snapshotDiario"]["intervaloOk"] is True
     monkeypatch.setenv("B3_AGENT_INTERVAL_S", "600")
