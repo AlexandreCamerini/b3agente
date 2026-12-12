@@ -107,24 +107,21 @@ def _decidir_vencimento(o: Ordem, estado: EstadoMotor, cotacoes: Mapping[str, Co
                             chave_idempotencia=ja)]
     cot = cotacoes.get(pos.subjacente) if pos is not None else None
     v = avaliar_vencimento(o, pos, cot, agora, calendario, corte=corte)
+    if v.evento is Evento.ATRIBUICAO:
+        # A7/D-08: PROPOSTA sem efeito, aguarda o juiz de opções (Fase 3):
+        # ENFILEIRAR, sem Execucao nem chave de idempotência (nada foi
+        # executado). Call vendida entregaria a ação (VENDA ao strike); put
+        # vendida receberia (COMPRA ao strike): ticker/lado/qtd são informativos.
+        lado = Lado.VENDA if pos.tipo_opcao == "CALL" else Lado.COMPRA
+        return [Decisao(o.id, Acao.ENFILEIRAR, R7_VENCIMENTO, v.motivo,
+                        evento=v.evento, ticker=pos.subjacente, lado=lado, qtd=pos.qtd)]
     if v.acao is not Acao.EXECUTAR:
         return [Decisao(o.id, v.acao, R7_VENCIMENTO, v.motivo)]
+    # VENCIMENTO_SEM_EXERCICIO: baixa da posição da opção, sem preço nem
+    # Execucao (`execucao=None` é por desenho: não há trade a executar).
     chave = chave_idempotencia(o.id, pos.vencimento, R7_VENCIMENTO)
-    if v.evento is Evento.VENCIMENTO_SEM_EXERCICIO:
-        return [Decisao(o.id, Acao.EXECUTAR, R7_VENCIMENTO, v.motivo,
-                        chave_idempotencia=chave, evento=v.evento)]
-    # ATRIBUICAO: sem efeito até o juiz da Fase 3. Call vendida entrega a ação
-    # (VENDA ao strike); put vendida recebe a ação (COMPRA ao strike).
-    lado = Lado.VENDA if pos.tipo_opcao == "CALL" else Lado.COMPRA
-    ex = Execucao(
-        ordem_id=o.id, preco_gatilho=pos.strike, hora_gatilho=None,
-        preco_execucao=round(pos.strike, 2), hora_execucao=agora,
-        cotacao_as_of=cot.as_of, fonte=cot.fonte, regra_id=R7_VENCIMENTO,
-        versao_motor=VERSAO_MOTOR, atrasada=agora.date() > pos.vencimento,
-        chave_idempotencia=chave, motivo_hora_gatilho="evento_de_vencimento")
     return [Decisao(o.id, Acao.EXECUTAR, R7_VENCIMENTO, v.motivo,
-                    chave_idempotencia=chave, execucao=ex, evento=v.evento,
-                    ticker=pos.subjacente, lado=lado, qtd=pos.qtd)]
+                    chave_idempotencia=chave, evento=v.evento)]
 
 
 def _perna_de_recompra(o: Ordem, pos: PosicaoOpcao, preco: float, grupo: str,

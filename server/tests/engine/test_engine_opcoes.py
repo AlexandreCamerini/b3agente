@@ -148,10 +148,10 @@ def test_fechamento_invalido():
 
 
 @pytest.mark.parametrize("tipo,posicao,fech,evento,acao", [
-    ("CALL", "VENDIDA", 36.41, Evento.ATRIBUICAO, Acao.EXECUTAR),
+    ("CALL", "VENDIDA", 36.41, Evento.ATRIBUICAO, Acao.ENFILEIRAR),
     ("CALL", "VENDIDA", 36.40, Evento.VENCIMENTO_SEM_EXERCICIO, Acao.EXECUTAR),
     ("CALL", "VENDIDA", 30.0, Evento.VENCIMENTO_SEM_EXERCICIO, Acao.EXECUTAR),
-    ("PUT", "VENDIDA", 36.39, Evento.ATRIBUICAO, Acao.EXECUTAR),
+    ("PUT", "VENDIDA", 36.39, Evento.ATRIBUICAO, Acao.ENFILEIRAR),
     ("PUT", "VENDIDA", 36.40, Evento.VENCIMENTO_SEM_EXERCICIO, Acao.EXECUTAR),
     ("PUT", "VENDIDA", 40.0, Evento.VENCIMENTO_SEM_EXERCICIO, Acao.EXECUTAR),
     ("CALL", "COMPRADA", 30.0, Evento.VENCIMENTO_SEM_EXERCICIO, Acao.EXECUTAR),
@@ -163,4 +163,6 @@ def test_matriz_de_exercicio(tipo, posicao, fech, evento, acao):
     assert (r.acao, r.evento) == (acao, evento)
     assert r.preco_referencia == fech
     if acao is Acao.ENFILEIRAR:
-        assert r.motivo == "exercicio_do_titular_aguarda_juiz"
+        # NOTA (revisão A7): ATRIBUICAO deixou de ser EXECUTAR; sai como proposta.
+        assert r.motivo == ("proposto_aguarda_juiz" if evento is Evento.ATRIBUICAO
+                            else "exercicio_do_titular_aguarda_juiz")

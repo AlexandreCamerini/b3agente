@@ -314,11 +314,15 @@ def test_t4_18_00_fechamento_abaixo_do_strike_vence_sem_exercicio():
     sem_preco_zero(ds)
 
 
-def test_t4_fechamento_acima_do_strike_atribuicao_ao_strike():
-    [d] = decidir(est_t4(), fech(36.90), dt(4, 18, 0, 0), CAL)
-    assert (d.acao, d.evento) == (Acao.EXECUTAR, Evento.ATRIBUICAO)
+def test_t4_fechamento_acima_do_strike_atribuicao_e_so_proposta():
+    """NOTA (revisão A7): antes saía EXECUTAR com Execucao a 36,40, que um
+    executor genérico aplicaria como venda real. D-08: sem efeito, proposto,
+    aguarda o juiz de opções (Fase 3): ENFILEIRAR, sem Execucao nem chave."""
+    [d] = decidir(est_t4(), fech(36.90), dt(4, 18, 1, 0), CAL)
+    assert (d.acao, d.evento, d.motivo) == (
+        Acao.ENFILEIRAR, Evento.ATRIBUICAO, "proposto_aguarda_juiz")
     assert (d.ticker, d.lado, d.qtd) == ("VIVT3", Lado.VENDA, 100)
-    assert d.execucao.preco_execucao == 36.40 and d.execucao.regra_id == "R7-VENCIMENTO"
+    assert d.execucao is None and d.chave_idempotencia is None
     sem_preco_zero([d])
 
 

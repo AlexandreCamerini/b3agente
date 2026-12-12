@@ -126,6 +126,10 @@ def avaliar_vencimento(ordem: Ordem, pos: PosicaoOpcao | None,
         return ResultadoVencimento(Acao.EXECUTAR, "vencimento_sem_exercicio",
                                    Evento.VENCIMENTO_SEM_EXERCICIO, p)
     if pos.posicao == "VENDIDA":
-        return ResultadoVencimento(Acao.EXECUTAR, "atribuicao_ao_strike", Evento.ATRIBUICAO, p)
+        # A7/D-08: ATRIBUICAO é PROPOSTA, sem efeito, até o juiz da Fase 3
+        # (contradiz o ADR-023 D1/D2). Nunca EXECUTAR: um executor genérico
+        # aplicaria a venda/compra ao strike como se fosse ordem real.
+        return ResultadoVencimento(Acao.ENFILEIRAR, "proposto_aguarda_juiz",
+                                   Evento.ATRIBUICAO, p)
     return ResultadoVencimento(Acao.ENFILEIRAR, "exercicio_do_titular_aguarda_juiz",
                                None, p)
