@@ -30,7 +30,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from . import brapi, brapi_budget, mydata_budget, mydata_client, yahoo
+from . import brapi, brapi_budget, frescor, mydata_budget, mydata_client, yahoo
 
 # DECISÃO (260909-oyu, aplicada aqui em 260911-15a pelo achado A-10): produção
 # roda no Railway com o container em UTC, então `time.localtime()` era UTC e o
@@ -660,7 +660,7 @@ def _motivo_de(e: Exception) -> str:
     return getattr(e, "motivo", None) or "http"
 
 
-async def get_quotes_exclusive(tickers: list, source: Optional[str] = None) -> dict:
+async def _get_quotes_exclusive_bruto(tickers: list, source: Optional[str] = None) -> dict:
     """Cotações do CICLO DO AGENTE (nome mantido: chamado por `main.py` e pelo
     laço). `source` explícito é só para teste; em produção vem de
     `agent_quote_source()`.
@@ -707,3 +707,22 @@ async def get_quotes_exclusive(tickers: list, source: Optional[str] = None) -> d
                   "error": (f"brapi: {MOTIVOS_SEM_COTACAO.get(mot, mot)}; "
                             f"Yahoo (backup): {str(erro_y)[:120]}")}
     return {t: out[t] for t in tickers if t in out}
+
+
+async def get_quotes_exclusive(tickers: list, source: Optional[str] = None) -> dict:
+    """Cotações do ciclo COM o veredito de frescor em TODA cotação (R1, quick
+    261211-psj, 2026-12-11). Incidente: 11/12 10:05 o ciclo vendeu RENT3 a
+    R$ 27,16 = fechamento de 10/12, porque a cotação não tinha carimbo.
+
+    Wrapper sobre `_get_quotes_exclusive_bruto` (os três caminhos de retorno:
+    yahoo-only, brapi/cache e backup Yahoo + marcador sem preço). Anexa
+    `q["frescor"]` numa CÓPIA — a cotação cacheada em `brapi._quote_cache` /
+    `yahoo._quote_cache` nunca ganha `frescor`, senão o veredito do momento do
+    fetch ficaria congelado. Guardião: `test_frescor_getter.py` trava que
+    nenhuma cotação sai daqui sem a chave (o agente trata cotação SEM a chave
+    como legado e não barra — contrato D-4)."""
+    got = await _get_quotes_exclusive_bruto(tickers, source)
+    agora = frescor.agora_brt()
+    return {t: ({**q, "frescor": frescor.avaliar(q.get("asOf"), agora)}
+                if isinstance(q, dict) else q)
+            for t, q in got.items()}

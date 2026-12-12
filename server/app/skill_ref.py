@@ -410,11 +410,14 @@ PUSH_CORPOS_NAO_EXECUTADO = {
         "teto_diario": "Cotação {preco} atingiu o {marco}. Venda simulada não feita: o teto diário de operações ({limite}) já foi usado.",
         "teto_operacao": "Cotação {preco} atingiu o {marco}. Venda simulada não feita: a operação passa do teto de {limite}.",
         "lastro": "Cotação {preco} atingiu o {marco}. Venda simulada não feita: ações travadas como lastro de CALL coberta.",
+        # 261211-psj (2026-12-11, R1): dado de pregão anterior/sem carimbo/atrasado. Só {preco} e {marco}.
+        "cotacao_atrasada": "Cotação {preco} atingiu o {marco}, mas o dado está atrasado. A venda simulada espera cotação do pregão atual.",
     },
     "educacional": {
         "teto_diario": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: o teto diário de operações ({limite}) já foi usado.",
         "teto_operacao": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: a operação passa do teto de {limite}.",
         "lastro": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: ações travadas como lastro de CALL coberta.",
+        "cotacao_atrasada": "A cotação de {preco} atingiu o {marco}, mas está atrasada. Nada foi vendido: aguarda cotação do pregão atual.",
     },
 }
 

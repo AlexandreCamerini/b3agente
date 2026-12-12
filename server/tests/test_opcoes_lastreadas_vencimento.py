@@ -164,8 +164,18 @@ def _option_getter(payloads: dict):
     return getter
 
 
-def _run(c, option_getter):
-    return asyncio.run(agent.run_cycle_for(c, "u1", _empty_quotes(), option_quotes_getter=option_getter))
+# 261211-psj (2026-12-11, R7): o vencimento liquida pelo FECHAMENTO DIÁRIO do ativo-objeto
+# na data do vencimento (candle do `snapshot_getter`), não pelo `underlyingPrice` da cadeia;
+# sem o candle a opção não liquida (fail-closed). Guardião mantido: só injeta o candle.
+def _snap(data, close):
+    async def g(underlying):
+        return {"candles": [{"date": data, "open": close, "high": close, "low": close, "close": close}]}
+    return g
+
+
+def _run(c, option_getter, snapshot_getter=None):
+    return asyncio.run(agent.run_cycle_for(c, "u1", _empty_quotes(), option_quotes_getter=option_getter,
+                                           snapshot_getter=snapshot_getter))
 
 
 def test_ciclo_liquida_call_coberta_vencida_itm_gera_evento_com_pnl():
@@ -175,7 +185,7 @@ def test_ciclo_liquida_call_coberta_vencida_itm_gera_evento_com_pnl():
     _seed_agent(c)
     payload = _option_payload("PETR4", "2020-01-01", "PETR4O123", spot=41.0, strike=38.0)
 
-    r = _run(c, _option_getter({("PETR4", "2020-01-01"): payload}))
+    r = _run(c, _option_getter({("PETR4", "2020-01-01"): payload}), snapshot_getter=_snap("2020-01-01", 41.0))
 
     assert r["executed"] == 1
     assert store.get(c, "optionPositions", user_id="u1") == []
@@ -237,7 +247,7 @@ def test_ciclo_liquida_lastreada_e_legada_no_mesmo_ciclo():
     payload["calls"].append({"contractSymbol": "PETRH340", "optionType": "call", "strike": 34.0,
                               "lastPrice": 7.0})
 
-    r = _run(c, _option_getter({("PETR4", "2020-01-01"): payload}))
+    r = _run(c, _option_getter({("PETR4", "2020-01-01"): payload}), snapshot_getter=_snap("2020-01-01", 41.0))
 
     assert r["executed"] == 2
     assert store.get(c, "optionPositions", user_id="u1") == []

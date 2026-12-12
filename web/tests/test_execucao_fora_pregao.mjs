@@ -30,6 +30,10 @@ const ok = (name, cond) => { console.log((cond ? "ok " : "FALHOU ") + name); if 
 let statusResp = { aberto: true, abertura: "10:00" }; // objeto | "erro500" | "lanca"
 let preco = 37.5;
 let spotCadeia = 37.5;
+// 261211-psj (2026-12-11): fechamento diário do vencimento (candle do technicals). O vencimento
+// passou a usar este candle, não o `underlyingPrice` da cadeia (R7).
+let closeVenc = 37.5;
+let semCandleVenc = false;
 const chamadas = [];
 globalThis.fetch = async (url, opts) => {
   const u = String(url);
@@ -41,6 +45,10 @@ globalThis.fetch = async (url, opts) => {
   }
   if (/\/api\/options\/chain\//.test(u)) {
     return { ok: true, status: 200, text: async () => JSON.stringify({ providerStatus: "ok", underlyingPrice: spotCadeia, calls: [], puts: [] }) };
+  }
+  if (/\/api\/technicals\//.test(u)) {
+    const candles = semCandleVenc ? [] : [{ date: "2026-10-16", open: closeVenc, high: closeVenc, low: closeVenc, close: closeVenc }];
+    return { ok: true, status: 200, text: async () => JSON.stringify({ candles }) };
   }
   if (/\/api\/quotes/.test(u)) {
     return { ok: true, status: 200, text: async () => JSON.stringify({ quotes: { PETR4: { price: preco, change: 0 } } }) };
@@ -173,11 +181,12 @@ const legadoVenc = () => opcaoLegado({ id: "PETRK31", expiration: "2026-10-16", 
 for (const [rotulo, st] of [["fechado", { aberto: false, abertura: "10:00" }], ["indeterminado", "erro500"]]) {
   fixarRelogio("2026-10-17T15:00:00Z"); // sábado
   try {
-    statusResp = st; spotCadeia = 37.5;
+    // 261211-psj (2026-12-11): spotCadeia = 99 prova a fonte — o 7.5 vem do candle (37.5 - strike 30), não da cadeia.
+    statusResp = st; spotCadeia = 99; closeVenc = 37.5; semCandleVenc = false;
     const store = await novoStore(base({ positions: [posPetr({ stop: null, alvo: null, qtyTravada: 100 })], optionPositions: [lastrada()] }));
     await store.cycle();
     const d = lerDoc();
-    ok(`C6 lastreada vencida, ${rotulo}, sábado: liquida pelo intrínseco do payload`, d.optionPositions.length === 0
+    ok(`C6 lastreada vencida, ${rotulo}, sábado: liquida pelo intrínseco do candle do vencimento`, d.optionPositions.length === 0
       && d.history.some((h) => h.kind === "opcao" && h.price === 7.5 && h.motivo === "vencimento"));
     ok(`C6 lastreada, ${rotulo}: destrava qtyTravada`, d.positions[0].qtyTravada === 0);
     const store2 = await novoStore(base({ positions: [], optionPositions: [legadoVenc()] }));
@@ -193,15 +202,35 @@ for (const [rotulo, st] of [["fechado", { aberto: false, abertura: "10:00" }], [
 for (const [iso, rotulo, liquida] of [
   ["2026-10-16T01:00:00Z", "quinta 22:00 BRT (sexta 01:00 UTC)", false],
   ["2026-10-16T12:30:00Z", "sexta 09:30 BRT", false],
-  ["2026-10-16T13:30:00Z", "sexta 10:30 BRT", true],
+  // 261211-psj (2026-12-11): 10:30 BRT do dia do vencimento NÃO liquida mais (era `true`); só após 18:00 (revisão adversarial; antes 16:55).
+  ["2026-10-16T13:30:00Z", "sexta 10:30 BRT", false],
+  ["2026-10-16T19:54:00Z", "sexta 16:54 BRT", false],
+  // Revisão adversarial (2026-12-11): 17:00 deixou de liquidar (candle em formação); corte 18:00 (AFTER_FIM).
+  ["2026-10-16T20:00:00Z", "sexta 17:00 BRT", false],
+  ["2026-10-16T20:59:00Z", "sexta 17:59 BRT", false],
+  ["2026-10-16T21:00:00Z", "sexta 18:00 BRT", true],
 ]) {
   fixarRelogio(iso);
   try {
-    statusResp = { aberto: false, abertura: "10:00" }; spotCadeia = 37.5;
+    statusResp = { aberto: false, abertura: "10:00" }; spotCadeia = 37.5; closeVenc = 37.5; semCandleVenc = false;
     const store = await novoStore(base({ positions: [posPetr({ stop: null, alvo: null, qtyTravada: 100 })], optionPositions: [lastrada()] }));
     await store.cycle();
     ok(`C7 ${rotulo}: ${liquida ? "liquida" : "NÃO liquida"}`, (lerDoc().optionPositions.length === 0) === liquida);
   } finally { soltarRelogio(); }
+}
+
+// C10 (261211-psj, 2026-12-11): sem o candle do vencimento não liquida (fail-closed) e avisa.
+{
+  fixarRelogio("2026-10-17T15:00:00Z"); // sábado
+  try {
+    statusResp = { aberto: false, abertura: "10:00" }; spotCadeia = 99; semCandleVenc = true;
+    const store = await novoStore(base({ positions: [posPetr({ stop: null, alvo: null, qtyTravada: 100 })], optionPositions: [lastrada()] }));
+    await store.cycle();
+    const d = lerDoc();
+    ok("C10 sem candle do vencimento: não liquida", d.optionPositions.length === 1 && d.positions[0].qtyTravada === 100);
+    ok("C10 aviso 'ainda não está disponível' sem undefined/null",
+      d.agent.events.some((e) => e.text.includes("ainda não está disponível") && !/undefined|null/.test(e.text)));
+  } finally { soltarRelogio(); semCandleVenc = false; }
 }
 
 // ---- Estáticos do App.jsx ---------------------------------------------------

@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from . import db, obslog, setups, skill_ref, store
+from . import db, frescor, obslog, setups, skill_ref, store
 
 INTERVAL_S_DEFAULT = 300
 BRT = timezone(timedelta(hours=-3))
@@ -710,8 +710,72 @@ async def _option_quotes(option_quotes_getter, opts: list) -> dict:
     return out
 
 
+def vencimento_liquidavel(expiration: str, agora) -> bool:
+    """R7 (quick 261211-psj, 2026-12-11): a opção vencida já pode ser liquidada?
+    Vencimento passado: sim. NO DIA do vencimento: só a partir do FECHAMENTO do
+    pregão — antes disso o contrato ainda negocia e o único spot disponível é o
+    da véspera. Vencimento futuro: não.
+
+    Revisão adversarial (2026-12-11): o corte do próprio dia é `pregao.AFTER_FIM`
+    (18:00), NÃO `FECHAMENTO` (16:55). O ciclo roda fora do pregão (`/api/cycle`,
+    run-now, laço com `B3_AFTER_MARKET`) e o candle diário do dia do vencimento é
+    "vela em formação" até o after-market acabar: às 16:56 o close ainda é
+    parcial e a liquidação é irreversível. Depois das 18:00 o candle é o final.
+    Incidente: o sistema registrou "COMPRA a R$ 0,00" às 10:00 do próprio dia do
+    vencimento, com o `underlyingPrice` da cadeia (fechamento da véspera)."""
+    from . import pregao as _pregao  # import local: pregao não importa agent
+    hoje = agora.date().isoformat()
+    exp = str(expiration)[:10]
+    if exp < hoje:
+        return True
+    if exp == hoje:
+        return (agora.hour, agora.minute) >= _pregao.AFTER_FIM
+    return False
+
+
+def fechamento_do_dia(candles, data: str):
+    """Fechamento (`close` numérico > 0) do candle diário com `date == data`,
+    senão None. Puro."""
+    for c in candles or []:
+        if isinstance(c, dict) and str(c.get("date"))[:10] == str(data)[:10]:
+            v = c.get("close")
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                return float(v)
+            return None
+    return None
+
+
+async def _fechamento_vencimento(snapshot_getter, underlying: str, expiration: str, cache: dict,
+                                 hoje: str = ""):
+    """Fechamento diário do ativo-objeto NA DATA DO VENCIMENTO, pelo
+    `snapshot_getter` do ciclo (produção: `main._snapshot_para_trailing` →
+    `technical_snapshot.get`, o mesmo STU/candle_cache — nenhuma fonte nova,
+    ADR-020). Fail-closed: sem getter, exceção, retorno vazio ou candle ausente
+    → None (quem chama NÃO liquida e tenta no próximo ciclo). Cache por
+    ativo-objeto dentro da chamada de `_avaliar_opcoes` (1 snapshot por ativo
+    por ciclo). Janela: o snapshot padrão cobre ~1 ano de pregões; opção vencida
+    há mais que isso nunca acha o candle e fica presa (avisa 1x/dia)."""
+    if snapshot_getter is None or not underlying:
+        return None
+    if underlying not in cache:
+        try:
+            snap = await snapshot_getter(underlying)
+        except Exception:  # noqa: BLE001 — falha do insumo = não liquida
+            snap = None
+        cache[underlying] = snap
+    snap = cache[underlying]
+    if not isinstance(snap, dict):
+        return None
+    # Revisão adversarial (2026-12-11): no PRÓPRIO dia do vencimento, snapshot servido
+    # do cache velho (`cacheStatus == "stale"`, delta falhou) pode trazer o close
+    # parcial do dia — não liquida. Vencimento passado usa candle já final.
+    if str(expiration)[:10] == str(hoje)[:10] and snap.get("cacheStatus") == "stale":
+        return None
+    return fechamento_do_dia(snap.get("candles"), expiration)
+
+
 async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: int, events: list,
-                           app_mode=None, somente_vencimento: bool = False) -> int:
+                           app_mode=None, somente_vencimento: bool = False, snapshot_getter=None) -> int:
     """Segunda passada do ciclo: `optionPositions`, separada da de `positions`
     porque a unidade (prêmio, não preço do ativo) e o terceiro motivo de saída
     (vencimento) não têm equivalente em ação. Retorna o `executed` atualizado.
@@ -725,18 +789,22 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
     forçado (Estudo explica, Operador registra — mesmo padrão de `skill_ref`)."""
     opts = store.get(conn, "optionPositions", user_id=scope) or []
     hoje = _today()
+    # R7 (261211-psj): UM relógio para filtro e liquidação (`fixar_instante` vale).
+    _agora = _agora_brt()
+    _cache_ref: dict = {}
     if somente_vencimento:
         # quick 261013-vai (2026-10-13): fora do pregão o ciclo só liquida
         # VENCIMENTO — evento de calendário, não ordem; nada de trailing/stop/
         # alvo. Filtra ANTES de consultar o provedor (sem vencida, zero cota
         # gasta). Dia do vencimento antes da abertura: pula — o pregão do
         # vencimento ainda não aconteceu e o spot disponível seria da véspera.
-        _agora = _agora_brt()
-        from . import pregao as _pregao  # import local: pregao não importa agent
+        #
+        # 261211-psj (2026-12-11, R7): o corte deixou de ser "antes da ABERTURA do dia
+        # do vencimento" e passou a ser `vencimento_liquidavel` — no próprio dia só
+        # depois do FECHAMENTO (16:55). Às 10:00 o spot disponível era o da véspera
+        # e o sistema registrou "COMPRA a R$ 0,00". Segue ANTES do provedor.
         opts = [p for p in opts
-                if p.get("expiration") and str(p["expiration"]) <= hoje
-                and not (str(p["expiration"]) == hoje
-                         and (_agora.hour, _agora.minute) < _pregao.ABERTURA)]
+                if p.get("expiration") and vencimento_liquidavel(str(p["expiration"]), _agora)]
     if not opts or option_quotes_getter is None:
         return executed
     quotes = await _option_quotes(option_quotes_getter, opts)
@@ -747,16 +815,42 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
         # para "sem cotação"; tenta de novo no próximo ciclo.
         if not payload or payload.get("providerStatus") != "ok":
             continue
-        spot = payload.get("underlyingPrice")
+        exp = pos.get("expiration")
+        venceu = bool(exp) and str(exp) <= hoje
+        liquidavel = venceu and vencimento_liquidavel(str(exp), _agora)
+        ref = None
+        if liquidavel:
+            # R7 (261211-psj, 2026-12-11): o preço de referência do intrínseco é o
+            # FECHAMENTO DIÁRIO do ativo-objeto na data do vencimento, NÃO o
+            # `underlyingPrice` da cadeia (que no 1º ciclo do pregão seguinte já é
+            # o spot do dia seguinte). O gate `providerStatus == "ok"` (ADR-004)
+            # segue acima. Sem o candle: NÃO liquida (fail-closed), avisa 1x/dia e
+            # tenta no próximo ciclo.
+            _und = (pos.get("lastro") or {}).get("t") if isinstance(pos.get("lastro"), dict) else None
+            _und = _und or pos.get("underlying")
+            ref = await _fechamento_vencimento(snapshot_getter, _und, str(exp), _cache_ref, hoje)
+            if ref is None:
+                _dd = "/".join(str(exp)[:10].split("-")[::-1][:2])
+                events.extend(_aviso_diario(
+                    conn, scope, "avisoVencimentoSemFechamento", "venc:" + str(pos.get("id")), _und or "",
+                    f"Vencimento de {pos.get('id')} ({_und}): o fechamento de {_dd} do ativo-objeto ainda não "
+                    f"está disponível. Nada foi liquidado; o sistema tenta de novo no próximo ciclo. "
+                    f"Este aviso aparece uma vez por dia."))
+                continue
+        _referencia = ({"tipo": "fechamento_diario", "data": str(exp)[:10], "preco": ref}
+                       if ref is not None else None)
 
         lastro = pos.get("lastro")
         if isinstance(lastro, dict):
-            if not (pos.get("expiration") and str(pos["expiration"]) <= hoje):
-                continue  # posição com lastro, vencimento no futuro — sem stop/alvo/trailing (D-1)
-            if not isinstance(spot, (int, float)):
-                continue  # sem cotação confiável — tenta de novo no próximo ciclo (ADR-004)
-            pnl = store.liquidar_lastreada_vencida(conn, pos["id"], float(spot), user_id=scope)
+            if not liquidavel:
+                continue  # lastreada: sem stop/alvo/trailing (D-1) — vence só no fechamento do vencimento (R7)
+            pnl = store.liquidar_lastreada_vencida(conn, pos["id"], float(ref), user_id=scope)
             executed += 1
+            # 261211-psj (D-11 do plano): MANTIDO o `_bump_ops` do vencimento. O plano
+            # propunha removê-lo (o vencimento é evento de calendário, e passou a rodar
+            # às 10:00 do dia seguinte, quando consome o teto de stop real), mas o D2 de
+            # docs/plano-operador-entrada-e-modos.md fala em "MESMO maxOpsDia" e a ordem
+            # foi não mudar decisão de produto — pendência para o Alex (ver SUMMARY).
             _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)
             _modo = "operador" if app_mode == "operador" else "educacional"
             underlying = lastro.get("t") or pos.get("underlying")
@@ -766,7 +860,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
                 texto = (f"Vencimento: put de proteção {pos['id']} ({underlying}) liquidada "
                          f"pelo intrínseco. Resultado realizado: R$ {skill_ref.num_br_sinal(pnl)}.")
             else:
-                intrinseco = intrinseco_opcao(pos, float(spot))
+                intrinseco = intrinseco_opcao(pos, float(ref))
                 if intrinseco > 0:
                     texto = skill_ref.opcoes_lastreadas_txt(
                         _modo, "liquidacao_forcada", ticker=underlying, valor=skill_ref.num_br(intrinseco))
@@ -779,22 +873,22 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
             # tabela cairia no fail-open de `classe_do_evento` (T-14-16 exige
             # o contrário: nenhum evento de proteção escapa do consentimento).
             events.append({"time": _now_str(), "kind": "warn", "t": underlying,
-                           "tag": "protecao-opcao", "pnl": pnl, "text": texto})
+                           "tag": "protecao-opcao", "pnl": pnl, "text": texto,
+                           "referencia": _referencia})
             continue
 
         contrato = next((c for c in (payload.get("calls") or []) + (payload.get("puts") or [])
                           if c.get("contractSymbol") == pos.get("id")), None)
         price = contrato.get("lastPrice") if contrato else None
-        if pos.get("expiration") and str(pos["expiration"]) <= hoje:
-            if not isinstance(spot, (int, float)):
-                continue
-            intrinseco = intrinseco_opcao(pos, float(spot))
+        if liquidavel:
+            intrinseco = intrinseco_opcao(pos, float(ref))
             store.close_option_vencida(conn, pos["id"], intrinseco, user_id=scope)
             executed += 1
-            _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)
+            _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)  # ver nota 261211-psj acima
             events.append({"time": _now_str(), "kind": "warn",
                            "text": f"Vencimento: {pos['id']} ({pos.get('underlying')}) liquidado pelo "
-                                   f"intrínseco (R$ {skill_ref.num_br(intrinseco)}/ação)."})
+                                   f"intrínseco (R$ {skill_ref.num_br(intrinseco)}/ação).",
+                           "referencia": _referencia})
             continue
         if somente_vencimento:
             continue  # nunca entra em trailing/stop/alvo de opção fora do pregão
@@ -1320,6 +1414,17 @@ async def _push_sem_cotacao(conn, uid, r: dict, push_mod) -> None:
                detalhes="; ".join(str(d) for d in (res.get("detalhes") or []))[:200])
 
 
+def _cotacao_barrada(q) -> bool:
+    """R1 (quick 261211-psj, 2026-12-11): True se a cotação traz o veredito de
+    frescor E ele é negativo. Cotação SEM a chave `frescor` (testes antigos que
+    injetam `{price}`) mantém o comportamento de antes: o getter de produção
+    (`candle_provider.get_quotes_exclusive`) SEMPRE anexa a chave, e o guardião
+    `test_frescor_getter.py` trava isso — então "sem chave" nunca ocorre em
+    produção."""
+    fr = (q or {}).get("frescor") if isinstance(q, dict) else None
+    return isinstance(fr, dict) and fr.get("ok") is False
+
+
 async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, snapshot_getter=None,
                            option_quotes_getter=None) -> dict:
     positions = store.get(conn, "positions", user_id=scope) or []
@@ -1338,8 +1443,20 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
     # fonte — viajam no retorno para o laço logar o tick e decidir o push.
     motivos_sem = {t: _motivo_sem_cotacao(quotes_data.get(t)) for t in sem_cotacao}
     fontes, backup = _fontes_do_ciclo(positions, quotes_data)
+    # 261211-psj (2026-12-11, R1 mínimo): posições COM preço cuja cotação o
+    # getter de produção marcou como não-fresca (`frescor.ok is False`). Lista
+    # SEPARADA de `semCotacao` de propósito: aquela dispara `_push_sem_cotacao`
+    # (segundo push) e o resumo diria "não avaliados". `marcos_barrados` guarda só
+    # os tickers cujo stop/alvo FOI tocado e barrado — é o que devolve o
+    # intervalo do usuário no scheduler (com o Yahoo de backup quase toda posição
+    # fica "atrasada"; devolver por todas poria todo usuário no ciclo de 5 min).
+    cotacao_atrasada = [p["t"] for p in positions
+                        if (quotes_data.get(p["t"]) or {}).get("price") is not None
+                        and _cotacao_barrada(quotes_data.get(p["t"]))]
+    marcos_barrados: list = []
     diag = {"posicoes": len(positions), "semCotacao": sem_cotacao,
-            "motivosSemCotacao": motivos_sem, "fontes": fontes}
+            "motivosSemCotacao": motivos_sem, "fontes": fontes,
+            "cotacaoAtrasada": cotacao_atrasada, "marcosBarrados": marcos_barrados}
     events, executed = [], 0
 
     # PORTÃO DE PREGÃO (quick 261013-vai, D1/D2; achado W4 da 261013-u7w):
@@ -1355,7 +1472,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
         eventos = _avisar_fora_pregao(conn, scope, par, app_mode, positions, quotes_data,
                                       store.get(conn, "optionPositions", user_id=scope) or [])
         executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, 0, eventos,
-                                          app_mode=app_mode, somente_vencimento=True)
+                                          app_mode=app_mode, somente_vencimento=True,
+                                          snapshot_getter=snapshot_getter)
         if eventos:
             store.push_events(conn, eventos, user_id=scope)
             if scope:
@@ -1392,6 +1510,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             price = q.get("price")
             if price is None:
                 continue
+            # R1 (261211-psj): cotação não-fresca nunca move marco nem executa.
+            fr_ok = not _cotacao_barrada(q)
             # Fase 50 D-13 (T-50-17) + review WR-02: avalia cada marco SEPARADAMENTE.
             # O marco inválido (alvo ≤ PM, alvo ≤ stop…) nunca dispara venda; o
             # válido segue protegendo (um stop positivo vende no rompimento mesmo
@@ -1419,7 +1539,10 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                 except Exception:  # noqa: BLE001 — âncora é best-effort
                     pass
             trail_on = plano_ok and par["rules"]["trailing"] and pos.get("stop") is not None
-            if gestao_on or trail_on:
+            # 261211-psj: sem frescor, gestão/trailing NÃO ajustam o stop (o preço
+            # pode ser o fechamento de outro pregão; nenhum marco do usuário muda
+            # por dado velho). `_gatilho_saida` segue calculado só para avisar.
+            if fr_ok and (gestao_on or trail_on):
                 ctx_p = ctxs.get(pos["t"])
                 cands = []
                 if gestao_on:
@@ -1460,7 +1583,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             # F3: alvo batido, sem stop rompido — antes de fechar, tenta ESTENDER.
             # Só quando o Alex ligou (`alvoDinamico`); senão o comportamento de
             # sempre (fecha no alvo) continua intacto.
-            if hit_alvo and not breach_stop and par["alvoDinamico"]:
+            if fr_ok and hit_alvo and not breach_stop and par["alvoDinamico"]:
                 novo_alvo, criterio = avaliar_alvo_dinamico(price, pos, ctxs.get(pos["t"]))
                 if novo_alvo is not None:
                     usadas = int(pos.get("alvoExtensoes") or 0) + 1
@@ -1479,6 +1602,37 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                 continue
             motivo = "stop atingido" if breach_stop else "alvo atingido"
             valor_op = price * (pos.get("qty") or 0)
+            if not fr_ok:
+                # R1 (quick 261211-psj, 2026-12-11) — incidente RENT3: 11/12 10:05:47
+                # o ciclo vendeu 500 a R$ 27,16 = fechamento de 10/12, antes do
+                # primeiro negócio do dia. Aqui o marco tocado com cotação sem
+                # carimbo / de outro pregão / atrasada NÃO executa e segue ARMADO
+                # (não cancela, não consome teto, não chama `store.sell`). O gate
+                # vem ANTES do modo (o aviso vale também em "apenas sinalizar": o
+                # "Sinal do agente" com dado de véspera é o mesmo defeito) e ANTES
+                # de lastro/teto, que afirmariam algo sobre um rompimento medido em
+                # dado velho. Diário 1x/dia por (ticker, marco); o push sai pelo
+                # funil do 261211-nex (`naoExecutado`, motivo `cotacao_atrasada`),
+                # só quando o servidor de fato executaria (executar + serverEnabled).
+                _tipo_fr = "stop" if breach_stop else "alvo"
+                _fr = q["frescor"]
+                # Revisão adversarial (2026-12-11): só "fora do pregão corrente"/"sem
+                # carimbo" devolvem o intervalo do usuário (o dado novo pode chegar no
+                # próximo tick). "cotacao_atrasada" é dado válido porém velho: re-rodar a
+                # cada 300 s só queimaria a cota brapi (fatia agente transborda p/ reserva).
+                if _fr.get("motivo") != "cotacao_atrasada":
+                    marcos_barrados.append(pos["t"])
+                _txt_fr = (f"{pos['t']} com {motivo} (cotação R$ {skill_ref.num_br(price)}), mas "
+                           f"{frescor.frase(_fr, q.get('source'))}. Nenhuma venda simulada foi feita: "
+                           f"o {_tipo_fr} segue armado e o ciclo tenta de novo com cotação do pregão "
+                           f"atual. Este aviso aparece uma vez por dia.")
+                for _ev_f in _aviso_diario(conn, scope, "avisoCotacaoAtrasada",
+                                           f"{_tipo_fr}:{pos['t']}", pos["t"], _txt_fr):
+                    if par["mode"] == "executar" and ag.get("serverEnabled"):
+                        _ev_f["naoExecutado"] = _marco_nao_executado(
+                            _tipo_fr, "cotacao_atrasada", pos["t"], price, None, q.get("source"))
+                    events.append(_ev_f)
+                continue
             if par["mode"] != "executar":
                 events.append({"time": _now_str(), "kind": "warn",
                                "text": f"Sinal do agente: {pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}). Modo 'apenas sinalizar' — nenhuma operação feita."})
@@ -1595,9 +1749,13 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             # 261209-cot (A1): a FONTE do preço que decidiu a venda viaja
             # estruturada (`fonte`, `fallback`) — rotulada, nunca no `text` (os
             # guardiões do corpo do push leem o texto).
+            # 261211-psj: carimbo e idade da cotação que decidiu a venda (aditivo;
+            # `text` byte-idêntico) — é a medição do atraso real da brapi no pregão.
+            _fr_v = q.get("frescor") if isinstance(q.get("frescor"), dict) else None
             events.append({"time": _now_str(), "kind": "buy", "t": pos["t"],
                            "tag": "stop" if breach_stop else "alvo", "pnl": pnl,
                            "fonte": q.get("source"), **({"fallback": True} if q.get("fallback") else {}),
+                           **({"asOf": _fr_v.get("asOf"), "idadeCotacaoS": _fr_v.get("idadeS")} if _fr_v else {}),
                            **({"preco": price} if livre >= (pos.get("qty") or 0) else {}),
                            "text": _txt})
         except Exception as e:  # noqa: BLE001 — 1 posição não derruba as demais
@@ -1610,7 +1768,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                                     f"normalmente. Tento de novo no próximo ciclo.")})
             continue
     executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed, events,
-                                      app_mode=app_mode, somente_vencimento=False)
+                                      app_mode=app_mode, somente_vencimento=False,
+                                      snapshot_getter=snapshot_getter)
     # Fase B: entrada automática — DEPOIS da saída (stop/alvo) e das opções,
     # de propósito (não faz sentido abrir posição nova no mesmo ciclo em que
     # talvez feche outra do mesmo ticker). Early return interno cobre
@@ -1624,6 +1783,22 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
         resumo += (" · cotação de reserva (Yahoo, backup oficial) em "
                    + ", ".join(f"{t} (brapi: {MOTIVOS_SEM_COTACAO.get(m, m or 'sem cotação')})"
                                for t, m in backup))
+    if cotacao_atrasada:
+        # R1 (261211-psj): o resumo nunca pode dizer "Nenhum stop/alvo atingido"
+        # quando há cotação não-fresca — a posição NÃO foi avaliada de verdade.
+        _det = "; ".join(
+            f"{t} ({frescor.frase(quotes_data[t]['frescor'], quotes_data[t].get('source'))})"
+            for t in cotacao_atrasada)
+        resumo += (" · cotação fora do pregão atual/atrasada: " + _det
+                   + " — stop/alvo dessas posições não executam até chegar cotação nova;"
+                     " tento de novo no próximo ciclo")
+        obslog.log("agent", f"cotação atrasada: {', '.join(cotacao_atrasada)} — stop/alvo não executam",
+                   level="warn", uid=str(scope)[:8], origem=origem,
+                   detalhe="; ".join(
+                       f"{t}:{quotes_data[t]['frescor'].get('motivo')}/idadeS="
+                       f"{quotes_data[t]['frescor'].get('idadeS')}/asOf="
+                       f"{quotes_data[t]['frescor'].get('asOf')}/fonte={quotes_data[t].get('source')}"
+                       for t in cotacao_atrasada))
     if sem_cotacao:
         # A2: o motivo é o que a fonte disse — antes era o palpite "provável
         # rate-limit do provedor" (guardião em test_fase3_operador atualizado).
@@ -1638,6 +1813,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                        f"{t}:{(quotes_data.get(t) or {}).get('motivoBrapi') or '-'}/"
                        f"{(quotes_data.get(t) or {}).get('motivo') or '-'}" for t in sem_cotacao),
                    detalhe=motivos_sem[sem_cotacao[0]])
+    elif cotacao_atrasada:
+        events.append({"time": _now_str(), "kind": "warn", "text": resumo})
     elif not events:
         events.append({"time": _now_str(), "kind": "info",
                        "text": resumo + ". Nenhum stop/alvo atingido."})
@@ -2108,7 +2285,7 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                 # A3 (auditoria 2026-12-09): agregado do tick para UMA linha de
                 # log — antes o caminho normal não logava nada e era impossível
                 # saber, pelos logs, se o Operador tinha rodado.
-                _tick = {"posicoes": 0, "fontes": {}, "semCotacao": 0}
+                _tick = {"posicoes": 0, "fontes": {}, "semCotacao": 0, "atrasadas": 0}
                 for uid in list_server_users(conn):
                     # Gate por usuário: respeita o intervalMin DELE (default 15).
                     # Sem app_mode de propósito: só o campo `intervalMin` é lido
@@ -2150,6 +2327,15 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                             LAST_USER_RUN[uid] = _ult
                             # A2: aviso ativo, 1x/usuário/dia, classe protecao.
                             await _push_sem_cotacao(conn, uid, r, push)
+                        if r.get("cotacaoAtrasada"):
+                            _tick["atrasadas"] += len(r["cotacaoAtrasada"])
+                        if r.get("marcosBarrados"):
+                            # R1 (261211-psj): marco tocado e barrado por cotação não-fresca
+                            # não consome o intervalo (como "sem cotação"), para o próximo
+                            # tick tentar de novo com cotação nova. SEM `_push_sem_cotacao`
+                            # (o push é o `naoExecutado` do funil). Posição só "atrasada",
+                            # sem marco tocado, consome o intervalo normalmente.
+                            LAST_USER_RUN[uid] = _ult
                         # Quick 261209-psh (A6): funil único — o mesmo de /api/cycle,
                         # ciclo imediato e run-now (filtro buy, prefs, `t`, contagem
                         # de entrega). Ver `push_eventos_executados`.
@@ -2167,8 +2353,8 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                            f"tick: usuarios={LAST_RUN['usuarios']} posicoes={_tick['posicoes']} "
                            f"fontes={','.join(f'{k}:{v}' for k, v in sorted(_tick['fontes'].items())) or '-'} "
                            f"semCotacao={_tick['semCotacao']} executadas={LAST_RUN['executadas']} "
-                           f"erros={len(_erros)}",
-                           level="warn" if (_tick["semCotacao"] or _erros) else "info")
+                           f"erros={len(_erros)} atrasadas={_tick['atrasadas']}",
+                           level="warn" if (_tick["semCotacao"] or _tick["atrasadas"] or _erros) else "info")
         except Exception as e:  # noqa: BLE001
             print(f"[agent] laço: {e}")
         if once:
@@ -2209,6 +2395,24 @@ def _marcador_job(conn, nome: str, memoria: dict) -> tuple:
     return registro, "kv"
 
 
+def saude_laco(conn, interval_s: int = None) -> dict:
+    """Heartbeat persistido do laço, só kv (sem rede, barato) — extraído de
+    `status_snapshot` (quick 261211-psj, 2026-12-11) para o `/api/health` poder
+    expor `lacoVivo` sem montar o payload inteiro do painel. `status_snapshot`
+    monta `heartbeat` a partir daqui: payload byte-idêntico."""
+    intervalo = interval_s or int(os.environ.get("B3_AGENT_INTERVAL_S") or INTERVAL_S_DEFAULT)
+    hb = db.kv_get(conn, "agentHeartbeat", None, user_id=None) or {}
+    hb_ha_s = int(time.time() - hb["ts"]) if hb.get("ts") else None
+    # vivo se bateu dentro de ~2,5 intervalos (tolera 1 tick perdido + folga)
+    laco_vivo = hb_ha_s is not None and hb_ha_s < intervalo * 2.5
+    return {
+        "atBRT": hb.get("atBRT"),
+        "haS": hb_ha_s,
+        "pregaoAbertoNoTick": hb.get("pregaoAberto"),
+        "lacoVivo": laco_vivo,
+    }
+
+
 def status_snapshot(conn, interval_s: int = None) -> dict:
     """BLOCO D3 — estado observável do Operador IA no servidor."""
     prox = None
@@ -2242,19 +2446,10 @@ def status_snapshot(conn, interval_s: int = None) -> dict:
     _mk_fund, _org_fund = _marcador_job(conn, fundamentals.JOB_NOME, fundamentals.LAST_WARM)
     _mk_intra, _org_intra = _marcador_job(conn, intraday.JOB_NOME, intraday.LAST_PASS)
     _mk_snap, _org_snap = _marcador_job(conn, snapshot_diario.JOB_NOME, snapshot_diario.LAST_RUN)  # quick 261013-u7w
-    hb = db.kv_get(conn, "agentHeartbeat", None, user_id=None) or {}
-    hb_ha_s = int(time.time() - hb["ts"]) if hb.get("ts") else None
-    # vivo se bateu dentro de ~2,5 intervalos (tolera 1 tick perdido + folga)
-    laco_vivo = hb_ha_s is not None and hb_ha_s < intervalo * 2.5
     return {
         "killSwitch": kill_switch_on(),
         "pregaoAberto": in_market_hours(),
-        "heartbeat": {
-            "atBRT": hb.get("atBRT"),
-            "haS": hb_ha_s,
-            "pregaoAbertoNoTick": hb.get("pregaoAberto"),
-            "lacoVivo": laco_vivo,
-        },
+        "heartbeat": saude_laco(conn, intervalo),
         # MESMA FORMA de antes (as chaves saem do próprio dict de memória);
         # 260911-axj só trocou a FONTE quando este processo não tem registro.
         "radarDiario": _mk_radar,  # FASE 4 (1.3)

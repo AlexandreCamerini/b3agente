@@ -38,6 +38,12 @@ import { execucaoForaPregaoTxt, marcosPlanoTxt } from "./copy.js";
 import { hojeBRT, horaMinutoBRT } from "./evolucaoPosicao.js";
 import { reconciliarOperador } from "./reconciliarOperador.js";   // 261209-psh (M1/M3)
 
+// 261211-psj (2026-12-11): espelho de pregao.AFTER_FIM (server/app/pregao.py), o fim do after-market.
+// No dia do vencimento a opção só liquida a partir daqui (ver `avaliarOpcoesLocal`). Revisão
+// adversarial: era 16:55 (FECHAMENTO), mas o candle diário do dia segue em formação até o after-market
+// acabar e a liquidação é irreversível.
+const FECHAMENTO_PREGAO = "18:00";
+
 // Normaliza a entrada do usuario igual ao servidor: sem espacos, MAIUSCULAS,
 // sem sufixo .SA, mantendo so A-Z0-9. Ex.: "petr4 " -> "PETR4".
 // Review WR-03 (espelho de store._reancorar_stop_inicial): reancora o 1R da gestão
@@ -2312,10 +2318,32 @@ function deviceStore() {
       // posições com expiration <= hoje (BRT, não UTC) e o dia do vencimento só vale depois das
       // 10:00 BRT (antes disso o spot disponível é o da véspera); nunca stop/alvo de opção.
       const hoje = hojeBRT();
+      // 261211-psj (2026-12-11, R7 — espelho de agent.vencimento_liquidavel): no próprio dia
+      // do vencimento só liquida a partir do FECHAMENTO (16:55 BRT), não mais das 10:00 — às
+      // 10:00 o spot era o da véspera e o servidor registrou "COMPRA a R$ 0,00". O preço do
+      // intrínseco é o fechamento DIÁRIO do ativo-objeto na data do vencimento (technicals),
+      // não o `underlyingPrice` da cadeia; sem o candle NÃO liquida (fail-closed).
+      const hmAgora = horaMinutoBRT();
+      const liquidavelHoje = (exp) => !!exp && (exp < hoje || (exp === hoje && hmAgora !== null && hmAgora >= FECHAMENTO_PREGAO));
+      const fechamentosVenc = {};
+      const fechamentoVenc = async (underlying, exp) => {
+        const k = underlying + "|" + exp;
+        if (!(k in fechamentosVenc)) {
+          let v = null;
+          try {
+            const t = await api.technicals(underlying);
+            // Revisão adversarial 261211-psj: no próprio dia, cache velho pode ter o close parcial.
+            if (t && t.cacheStatus === "stale" && exp === hoje) throw new Error("stale");
+            const c = ((t && t.candles) || []).find((x) => String(x && x.date).slice(0, 10) === exp);
+            if (c && typeof c.close === "number" && c.close > 0) v = c.close;
+          } catch { v = null; }
+          fechamentosVenc[k] = v;
+        }
+        return fechamentosVenc[k];
+      };
       let opts = doc.optionPositions || [];
       if (somenteVencimento) {
-        const hm = horaMinutoBRT();
-        opts = opts.filter((p) => p.expiration && p.expiration <= hoje && !(p.expiration === hoje && hm < "10:00"));
+        opts = opts.filter((p) => liquidavelHoje(p.expiration));
       }
       if (opts.length) {
         const pares = [...new Set(opts.map((p) => p.underlying + "|" + p.expiration))];
@@ -2330,6 +2358,17 @@ function deviceStore() {
           const chain = chains[pos.underlying + "|" + pos.expiration];
           if (!chain || chain.providerStatus !== "ok") continue;  // ADR-004: sem cotação confiável, tenta no próximo ciclo
           const spot = chain.underlyingPrice;
+          const liquidavel = liquidavelHoje(pos.expiration);
+          let ref = null;
+          if (liquidavel) {
+            ref = await fechamentoVenc(pos.underlying, pos.expiration);
+            if (ref === null) {
+              // Sem dedupe: o ciclo local só roda sem sessão e o login é obrigatório (limitação registrada).
+              const dd = String(pos.expiration).slice(0, 10).split("-").reverse().slice(0, 2).join("/");
+              events.push({ time: "Agora", kind: "warn", t: pos.underlying, text: `Vencimento de ${pos.id} (${pos.underlying}): o fechamento de ${dd} do ativo-objeto ainda não está disponível. Nada foi liquidado; o app tenta de novo no próximo ciclo.` });
+              continue;
+            }
+          }
 
           // Fase 14 (Plano 05): espelho de agent._avaliar_opcoes (Plano 04) —
           // posição com `lastro` (CALL coberta vendida ou PUT de proteção
@@ -2341,9 +2380,8 @@ function deviceStore() {
           // (mesmo motivo do backend: "roda igual com o Operador ligado ou
           // desligado").
           if (pos.lastro && typeof pos.lastro === "object") {
-            if (!(pos.expiration && pos.expiration <= hoje)) continue; // vencimento no futuro — sem stop/alvo/trailing (D-1)
-            if (typeof spot !== "number") continue; // sem cotação confiável — tenta no próximo ciclo (ADR-004)
-            const intrinseco = _intrinsecoOpcao(pos, spot);
+            if (!liquidavel) continue; // vencimento no futuro (ou dia do vencimento antes do fechamento) — sem stop/alvo/trailing (D-1)
+            const intrinseco = _intrinsecoOpcao(pos, ref);
             if (pos.side === "vendida") {
               // CALL coberta vencida: recompra sintética ao intrínseco,
               // MESMO caminho de código nos dois desfechos — espelho de
@@ -2383,9 +2421,8 @@ function deviceStore() {
 
           const contrato = [...(chain.calls || []), ...(chain.puts || [])].find((c) => c.contractSymbol === pos.id);
           const price = contrato && contrato.lastPrice;
-          if (pos.expiration && pos.expiration <= hoje) {
-            if (typeof spot !== "number") continue;
-            const intrinseco = _intrinsecoOpcao(pos, spot);
+          if (liquidavel) {
+            const intrinseco = _intrinsecoOpcao(pos, ref);
             if (doc.agent.autonomous) {
               _sellOptionLocal(pos, intrinseco, null, "vencimento");
               events.push({ time: "Agora", kind: "warn", text: `Vencimento: ${pos.id} (${pos.underlying}) liquidado pelo intrínseco (R$ ${intrinseco.toFixed(2)}/ação).` });

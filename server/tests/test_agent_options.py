@@ -67,8 +67,18 @@ def _liberar_descoberto(conn, user_id=None):
                             "permitirOpcaoADescoberto": True}, user_id=user_id)
 
 
-def _run(c, option_getter):
-    return asyncio.run(agent.run_cycle_for(c, "u1", _empty_quotes(), option_quotes_getter=option_getter))
+# 261211-psj (2026-12-11, R7): o vencimento liquida pelo FECHAMENTO DIÁRIO do ativo-objeto
+# na data do vencimento (candle do `snapshot_getter`), não pelo `underlyingPrice` da cadeia;
+# sem o candle a opção não liquida (fail-closed). Guardião mantido: só injeta o candle.
+def _snap(data, close):
+    async def g(underlying):
+        return {"candles": [{"date": data, "open": close, "high": close, "low": close, "close": close}]}
+    return g
+
+
+def _run(c, option_getter, snapshot_getter=None):
+    return asyncio.run(agent.run_cycle_for(c, "u1", _empty_quotes(), option_quotes_getter=option_getter,
+                                           snapshot_getter=snapshot_getter))
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +152,7 @@ def test_ciclo_liquida_por_vencimento_mesmo_sem_stop_alvo():
     _seed_opts(c, [{"id": "PETRH340", "underlying": "PETR4", "optionType": "call", "strike": 34.0,
                      "expiration": "2020-01-01", "qty": 100, "avg": 1.0, "stop": None, "alvo": None}])
     payload = _option_payload("PETR4", "2020-01-01", "PETRH340", last_price=0.05, spot=30.0)
-    r = _run(c, _option_getter({("PETR4", "2020-01-01"): payload}))
+    r = _run(c, _option_getter({("PETR4", "2020-01-01"): payload}), snapshot_getter=_snap("2020-01-01", 30.0))
     assert r["executed"] == 1
     assert store.get(c, "optionPositions", user_id="u1") == []
     h = store.get(c, "history", user_id="u1")[0]

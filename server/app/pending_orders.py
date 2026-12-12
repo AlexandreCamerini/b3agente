@@ -30,7 +30,7 @@ lista ao cliente.
 import inspect
 import secrets
 
-from . import db, setups, skill_ref, store
+from . import db, frescor, setups, skill_ref, store
 
 SECAO = "pendingOrders"
 
@@ -227,6 +227,34 @@ def cancelar(conn, user_id, order_id: str) -> dict:
         return dict(registro)
 
 
+def _aviso_pendente_atrasada(conn, user_id, registro: dict, fr: dict, fonte) -> list:
+    """R1 (quick 261211-psj, 2026-12-11): aviso do Diário 1x/dia BRT por ordem
+    quando a pendente NÃO executa por cotação sem carimbo/de outro pregão/
+    atrasada. Molde de `agent._aviso_diario` (kv `avisoPendenteAtrasada`, dedupe
+    best-effort); vive aqui porque este módulo não importa `agent`. O evento é
+    `warn` SEM `tag`: o funil de push das pendentes só olha `tag`
+    (`pendente-executada`/`pendente-cancelada`), então este aviso nunca vira push."""
+    hoje = frescor.agora_brt().date().isoformat()
+    chave = registro["id"]
+    try:
+        estado = db.kv_get(conn, "avisoPendenteAtrasada", None, user_id=user_id)
+    except Exception:  # noqa: BLE001
+        estado = None
+    chaves = list(estado.get("chaves") or []) if isinstance(estado, dict) and estado.get("data") == hoje else []
+    if chave in chaves:
+        return []
+    chaves.append(chave)
+    try:
+        db.kv_set(conn, "avisoPendenteAtrasada", {"data": hoje, "chaves": chaves}, user_id=user_id)
+    except Exception:  # noqa: BLE001
+        pass
+    lado = "compra" if registro.get("tipo") == "COMPRA" else "venda"
+    return [{"time": store.now_str(), "kind": "warn", "t": registro["t"],
+             "text": (f"Ordem pendente de {lado} ({registro.get('qty')} {registro['t']}) não executada: "
+                      f"{frescor.frase(fr, fonte)}. Ela segue pendente e o sistema tenta de novo no "
+                      f"próximo ciclo. Este aviso aparece uma vez por dia.")}]
+
+
 async def executar_pendentes(conn, user_id, price_getter, agora=None) -> list:
     """Aplica o preço do MOTOR (D-01) a cada ordem pendente, na ordem de
     criação (FIFO — D-07). `price_getter(ticker)` é injetável (sync ou async
@@ -266,6 +294,20 @@ async def executar_pendentes(conn, user_id, price_getter, agora=None) -> list:
             if not isinstance(preco, (int, float)) or preco <= 0:
                 erro = (isinstance(payload, dict) and payload.get("error")) or "Cotação indisponível."
                 raise OrdemPendenteErro(erro)
+            # R1 (quick 261211-psj, 2026-12-11) — mesmo incidente do RENT3 (venda
+            # a 27,16 = fechamento da véspera), agora para a ordem pendente: com
+            # `frescor.ok is False` (sem carimbo, de outro pregão ou atrasada) a
+            # ordem NÃO executa e segue pendente (o `except` abaixo mantém a ordem
+            # e grava `ultimoErro`; não cancela, não devolve caixa, não restaura
+            # posição). Cotação SEM a chave `frescor` (testes antigos) executa como
+            # antes; o getter de produção sempre anexa (guardião em
+            # test_frescor_getter.py).
+            _fr = payload.get("frescor") if isinstance(payload, dict) else None
+            if isinstance(_fr, dict) and _fr.get("ok") is False:
+                eventos.extend(_aviso_pendente_atrasada(conn, user_id, registro, _fr, fonte))
+                raise OrdemPendenteErro(
+                    f"Cotação fora do pregão atual/atrasada ({frescor.frase(_fr, fonte)}) — "
+                    "ordem segue pendente.")
             with ORDER_LOCK:
                 atual = _ler(conn, user_id=user_id)
                 alvo = next((o for o in atual if o.get("id") == order_id), None)
