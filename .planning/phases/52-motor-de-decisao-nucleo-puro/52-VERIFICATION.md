@@ -46,3 +46,9 @@ Nenhum bloqueador. Sem marcadores de dívida. Aviso menor: `Pandas4Warning` (`Ti
 `human_needed`: todos os critérios verificáveis no sandbox passam; falta apenas a suíte canônica completa (`bash scripts/executar.sh --testes`), que precisa de rede e é do orquestrador.
 
 _Verificador: Claude (gsd-verifier)_
+
+## Adendo 2026-12-12 — critério 6 fechado pelo orquestrador
+
+Suíte canônica `bash scripts/executar.sh --testes` rodada fora do sandbox (terminal do usuário, com rede) no commit efcca775:
+backend `4767 passed, 7 skipped, 3 xfailed, 1219 warnings in 130.42s`; web 244 `[OK]`, nenhuma linha `FALHOU`.
+Critério 6 passa a VERIFICADO; score 6/6. O status `human_needed` original fica preservado acima (histórico não se reescreve).
