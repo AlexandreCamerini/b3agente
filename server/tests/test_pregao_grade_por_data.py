@@ -199,3 +199,15 @@ def test_health_expoe_grade_a_confirmar(monkeypatch):
     monkeypatch.setattr(pregao, "agora_brt",
                         lambda: datetime(2026, 12, 14, 17, 30, tzinfo=BRT))
     assert TestClient(main.app).get("/api/health").json()["gradeAConfirmar"] is False
+
+
+def test_harness_de_relogio_fixa_tambem_a_grade_do_status(monkeypatch):
+    """2026-12-12 (TESTES-05): `abrir_pregao` (14/10/2026, verão) tem de dar
+    fechamento 16:55/verao_eua em /api/market/status, em qualquer época."""
+    from tests.relogio_pregao import abrir_pregao
+    from app import main
+    abrir_pregao(monkeypatch)
+    import asyncio
+    st = asyncio.run(main.market_status())
+    assert st["fechamento"] == "16:55" and st["regime"] == "verao_eua"
+    assert st["diaDePregao"] is True and st["aberto"] is True
