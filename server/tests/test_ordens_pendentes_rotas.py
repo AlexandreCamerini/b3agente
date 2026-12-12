@@ -93,7 +93,10 @@ def _quote_fake_factory(price=10.0, source="fake"):
 # (achado ao vivo: o checkpoint humano bloqueante da Fase 17/17-06-PLAN.md
 # dependia de horário de pregão real pra ser verificado). Guardião mantido,
 # não apagado — só o número de chaves mudou.
-_CHAVES_STATUS = {"aberto", "diaDePregao", "abertura", "fechamento", "agoraBRT", "afterMarket", "devForcado"}
+# 2026-12-12 (quick 261212-men): 7 -> 8 chaves. `regime` (aditivo) expõe a grade
+# do dia (verao_eua | inverno_eua | a_confirmar) — deixa visível em produção
+# quando o sistema caiu no envelope seguro. Guardião não apagado; só o conjunto cresceu.
+_CHAVES_STATUS = {"aberto", "diaDePregao", "abertura", "fechamento", "agoraBRT", "afterMarket", "devForcado", "regime"}
 
 
 def test_market_status_sem_authorization_responde_200(monkeypatch):

@@ -1823,12 +1823,14 @@ async def observabilidade_raiz(request: Request):
 @app.get("/api/market/status")
 async def market_status():
     from . import pregao  # import local: sem ciclo (mesmo padrão de agent.py:216)
-    agora = datetime.now(pregao.BRT)
+    agora = pregao.agora_brt()
+    g = pregao.grade(agora.date())  # 2026-12-12: grade POR DATA (quick 261212-men)
     return {
         "aberto": pregao.in_market_hours(),
         "diaDePregao": pregao.is_trading_day(agora.date()),
-        "abertura": "%02d:%02d" % pregao.ABERTURA,
-        "fechamento": "%02d:%02d" % pregao.FECHAMENTO,
+        "abertura": "%02d:%02d" % g.abertura,
+        "fechamento": "%02d:%02d" % g.fechamento,
+        "regime": g.regime,  # aditivo: deixa visível quando está no envelope seguro
         "agoraBRT": agora.strftime("%d/%m %H:%M"),
         "afterMarket": pregao.after_market_ligado(),
         "devForcado": pregao.dev_mercado_aberto_forcado(),
@@ -3369,7 +3371,7 @@ def _recusar_execucao_fora_do_pregao(scope, tipo=None, t=None, qty=None) -> None
         return
     cfg = store.get(_conn, "config", user_id=scope) or {}
     modo = "operador" if cfg.get("appMode") == "operador" else "educacional"
-    abertura = "%02d:%02d" % pregao.ABERTURA
+    abertura = "%02d:%02d" % pregao.grade().abertura
     mensagem = skill_ref.execucao_fora_pregao_txt(modo, "opcao_bloqueada", abertura=abertura)
     if scope is not None and tipo:
         store.registrar_rejeicao(_conn, tipo, t, qty, None, mensagem, user_id=scope, origem="manual")
@@ -5732,7 +5734,7 @@ def _frase_ciclo_fechado(scope) -> str:
     from . import pregao
     cfg = store.get(_conn, "config", user_id=scope) or {}
     modo = "operador" if cfg.get("appMode") == "operador" else "educacional"
-    return skill_ref.execucao_fora_pregao_txt(modo, "ciclo_fechado", abertura="%02d:%02d" % pregao.ABERTURA)
+    return skill_ref.execucao_fora_pregao_txt(modo, "ciclo_fechado", abertura="%02d:%02d" % pregao.grade().abertura)
 
 
 @app.post("/api/cycle")

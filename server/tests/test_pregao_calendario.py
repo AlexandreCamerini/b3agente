@@ -9,6 +9,11 @@ passadas/dia no rabo da tarde e ~83 num feriado, 10 a 12 vezes por ano.
 AFTER-MARKET FICA DE FORA por decisão explícita do Alex (2026-08-17): regras
 próprias (só ativos do pregão regular, oscilação ±2% do fechamento) que a fonte
 de cotação pode não refletir. `B3_AFTER_MARKET=1` liga para quem assumir isso.
+
+NOTA 2026-12-12 (quick 261212-men): as fronteiras de 2026-08-17 abaixo são da
+grade de VERÃO americano (OC 005/2026-PRE) e seguem válidas. A grade de INVERNO
+(OC 055/2026-VNC, contínuo até 17:55) e o envelope fora de vigência são cobertos
+por `test_pregao_grade_por_data.py`.
 """
 from datetime import date, datetime
 
