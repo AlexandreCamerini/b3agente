@@ -11,8 +11,9 @@ Política decidida no ADR-008:
   • SOFT STOP a 80% da fatia (`degradado()` → quem chama alonga TTL);
   • HARD STOP a 100% do teto do dia (brapi silencia até o próximo pregão);
   • consumo só na janela de negociação da B3 — desde 2026-08-17 vem de
-    `pregao.py` (10:00–16:55, sem fim de semana e sem feriado), não mais de uma
-    janela própria de 10:00–17:15 que ignorava o calendário. Fora dela,
+    `pregao.py` (da abertura até o fim do call do dia + 15 min — verão 17:15, inverno 18:15
+    desde 2026-12-12, quick 261212-men —, sem fim de semana e sem feriado), não
+    mais de uma janela própria que ignorava o calendário. Fora dela,
     `pode_gastar()` é False.
 
 Persistência: contador do dia no `kv` do SQLite (sobrevive a deploy), mesma
@@ -94,15 +95,18 @@ def _hoje(now: Optional[datetime] = None) -> str:
 
 
 # A janela do ORÇAMENTO é mais larga que a de EXECUÇÃO, de propósito: vai até
-# 17:15 para caber a passada de DELTA PÓS-FECHAMENTO, que busca o preço de
-# fechamento — gasto legítimo, na única hora em que aquele dado existe. Quem
-# executa ordem para às 16:55 (`pregao.in_market_hours`).
-_ORCAMENTO_FIM = 17 * 60 + 15     # 17:15 BRT
+# fim do call + 15 min para caber a passada de DELTA PÓS-FECHAMENTO, que busca o
+# preço de fechamento — gasto legítimo, na única hora em que aquele dado existe.
+# Quem executa ordem para no fim do contínuo (`pregao.in_market_hours`).
+# 2026-12-12 (quick 261212-men): o fim vem da grade DO DIA (`pregao.apos_fim_call`):
+# verão 17:15, inverno 18:15. A constante abaixo é LEGADO de verão — ninguém a lê.
+_ORCAMENTO_FIM = 17 * 60 + 15     # 17:15 BRT (legado verão)
+DESLOC_ORCAMENTO_FIM_MIN = 15
 
 
 def em_pregao(now: Optional[datetime] = None) -> bool:
     """Janela de CONSUMO da brapi: dia com pregão (calendário de `pregao.py`,
-    2026-08-17) entre a abertura e 17:15 BRT.
+    2026-08-17) entre a abertura e o fim do call do dia + 15 min (17:15 verão, 18:15 inverno).
 
     O que mudou: o dia útil agora vem de `pregao.is_trading_day`, então FERIADO
     da B3 deixa de autorizar gasto. O comentário antigo aqui afirmava que
@@ -110,7 +114,7 @@ def em_pregao(now: Optional[datetime] = None) -> bool:
     ~zero" — a premissa era falsa, porque o `in_market_hours` de então também
     ignorava feriado e o laço rodava o dia inteiro.
 
-    O FIM da janela continua em 17:15 e NÃO é o mesmo de `in_market_hours`:
+    O FIM da janela (fim do call + 15) NÃO é o mesmo de `in_market_hours`:
     achatar os dois quebra o delta pós-fechamento (guardião
     `test_janela_de_pregao`, que pegou exatamente isso).
     """
@@ -118,8 +122,10 @@ def em_pregao(now: Optional[datetime] = None) -> bool:
     n = now or datetime.now(BRT)
     if not pregao.is_trading_day(n.date()):
         return False
+    g = pregao.grade(n.date())
+    fim_h, fim_m = pregao.apos_fim_call(n.date(), DESLOC_ORCAMENTO_FIM_MIN)
     minutos = n.hour * 60 + n.minute
-    return (pregao.ABERTURA[0] * 60 + pregao.ABERTURA[1]) <= minutos <= _ORCAMENTO_FIM
+    return (g.abertura[0] * 60 + g.abertura[1]) <= minutos <= (fim_h * 60 + fim_m)
 
 
 # -- persistência -----------------------------------------------------------
@@ -259,16 +265,23 @@ def reset() -> None:
 # (universo inteiro refrescado a cada intervalo, pregão cheio). O consumo real
 # tende a ser menor (cache compartilhado + demanda), e as fatias continuam
 # sendo o teto duro — a projeção é instrumento de decisão, não de bloqueio.
-# Janela de negociação contínua, derivada do calendário (10:00–16:55 = 6h55).
-# Era 7,25 h fixas (10:00–17:15) — 1.200 s a mais do que a bolsa negocia, o que
-# deixava a projeção ~5% pessimista. Derivar evita as duas verdades divergirem.
+# Janela de negociação contínua, derivada do calendário (verão 10:00–16:55 =
+# 6h55). Era 7,25 h fixas (10:00–17:15) — 1.200 s a mais do que a bolsa negocia.
+# NOTA 2026-12-12 (quick 261212-men): a grade é por data. A projeção é PIOR CASO
+# (docstring de `projecao`), então usa a MAIOR janela de execução entre as grades
+# confirmadas: inverno 10:00–17:55 = 28500 s (era 24900). Subestimar no inverno
+# arriscaria estourar a cota de 15 mil/mês. After de verão só conta com
+# `B3_AFTER_MARKET` ligado.
 def _janela_pregao_s() -> int:
     from . import pregao
-    ini = pregao.ABERTURA[0] * 3600 + pregao.ABERTURA[1] * 60
-    fim = pregao.FECHAMENTO[0] * 3600 + pregao.FECHAMENTO[1] * 60
-    if pregao.after_market_ligado():
-        fim = pregao.AFTER_FIM[0] * 3600 + pregao.AFTER_FIM[1] * 60
-    return fim - ini
+    melhor = 0
+    for g in (pregao.GRADE_VERAO_EUA, pregao.GRADE_INVERNO_EUA):
+        ini = g.abertura[0] * 3600 + g.abertura[1] * 60
+        fim_t = g.fechamento
+        if g.after is not None and pregao.after_market_ligado():
+            fim_t = g.after[1]
+        melhor = max(melhor, fim_t[0] * 3600 + fim_t[1] * 60 - ini)
+    return melhor
 
 
 JANELA_PREGAO_S = _janela_pregao_s()

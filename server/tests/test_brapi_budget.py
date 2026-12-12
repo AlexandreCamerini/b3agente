@@ -77,7 +77,7 @@ def test_orcamento_nao_libera_gasto_em_feriado():
 def test_janela_do_orcamento_e_MAIS_LARGA_que_a_de_execucao():
     """Distinção deliberada, e o `test_janela_de_pregao` acima é quem a protege:
     executar ordem para às 16:55 (`pregao.in_market_hours`), mas o ORÇAMENTO vai
-    até 17:15 porque a passada de delta busca o preço de FECHAMENTO — gasto
+    até fim do call + 15 min (17:15 no verão; 18:15 no inverno, nota 2026-12-12) porque a passada de delta busca o preço de FECHAMENTO — gasto
     legítimo, na única hora em que aquele dado existe. Achatar as duas janelas
     numa só quebra o delta pós-fechamento."""
     from app import pregao
@@ -163,15 +163,20 @@ def test_projecao_e_pura_e_deterministica():
     # atualiza spot. Eram 1.200 s a mais por pregão, deixando a projeção ~5%
     # pessimista. Os números caíram na mesma proporção; a intenção do teste
     # (projeção pura e determinística) não mudou.
+    # ATUALIZADO EM 2026-12-12 (quick 261212-men): a grade é por data e a projeção
+    # é PIOR CASO — usa a maior janela de execução entre verão e inverno americano.
+    # Inverno (OC 055/2026-VNC): 10:00–17:55 = 28500 s (era 24900 s do verão).
+    # Números recalculados; a intenção (pura, determinística, pior caso) não mudou.
     p = bb.projecao(300, universo_n=65, cota=15000)
-    # spot: 65 × (24900//300=83) × 21 = 113295; delta: 65×21=1365; fund: 1365//7=195
-    assert p["detalhe"] == {"spot": 113295, "delta": 1365, "fundamentos": 195}
-    assert p["chamadasMes"] == 114855
+    # spot: 65 × (28500//300=95) × 21 = 129675; delta: 65×21=1365; fund: 1365//7=195
+    assert p["detalhe"] == {"spot": 129675, "delta": 1365, "fundamentos": 195}
+    assert p["chamadasMes"] == 131235
     assert p["cabeNaCota"] is False
-    assert p["percentualDaCota"] == round(114855 / 15000 * 100, 1)
+    assert p["percentualDaCota"] == round(131235 / 15000 * 100, 1)
     # intervalo mínimo seguro: refresh_max = (15000−1560)/(65×21) ≈ 9,84/pregão
     # → 24900/9,84 ≈ 2530s (+1). Caiu junto com a janela (era ~2652 com 26100s).
-    assert 2500 < p["intervaloMinimoSeguro"] < 2600
+    # 2026-12-12: com a janela de inverno (28500 s) o mínimo seguro sobe para 2895.
+    assert p["intervaloMinimoSeguro"] == 2895
     # e o mínimo seguro de fato cabe
     p2 = bb.projecao(p["intervaloMinimoSeguro"], universo_n=65, cota=15000)
     assert p2["cabeNaCota"] is True

@@ -105,3 +105,17 @@ def test_status_do_agente_usa_o_helper_da_janela(monkeypatch):
 def test_vencimento_no_proprio_dia_segue_1800():
     assert agent.vencimento_liquidavel("2026-12-18", dt(18, 0, "2026-12-18")) is True
     assert agent.vencimento_liquidavel("2026-12-18", dt(17, 59, "2026-12-18")) is False
+# ------------------------------ brapi_budget --------------------------------
+@pytest.mark.parametrize("dia,h,m,esperado", [
+    (INVERNO, 18, 15, True), (INVERNO, 18, 16, False), (INVERNO, 17, 30, True),
+    ("2026-08-11", 17, 15, True), ("2026-08-11", 17, 16, False),
+    (ENVELOPE, 18, 15, True), (ENVELOPE, 18, 16, False),
+])
+def test_brapi_em_pregao_ate_fim_call_mais_15(dia, h, m, esperado):
+    assert brapi_budget.em_pregao(dt(h, m, dia)) is esperado
+
+
+def test_brapi_janela_mensal_pega_a_maior_grade(monkeypatch):
+    assert brapi_budget._janela_pregao_s() == 28500            # 10:00-17:55
+    monkeypatch.setenv("B3_AFTER_MARKET", "1")
+    assert brapi_budget._janela_pregao_s() == 28800            # 10:00-18:00 (after de verão)
