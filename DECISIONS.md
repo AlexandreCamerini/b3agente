@@ -65,3 +65,15 @@ Respostas do Alex às pendências da Fase 52 ("todas as recomendações aceitas 
 8. **`deviceStore.cycle` (ciclo local do iPhone):** fica como está. Não é removido na Fase 2; entra num build futuro decidido pelo dono.
 
 Consequência sem pergunta: o padrão `corte_vencimento` de `decidir` passa a seguir a regra de produção, fim do call + 60 min (decisão de 2026-12-12), em vez de 18:00 fixo.
+
+## 2026-12-12 — Fase 53 (Motor, Fase 2: integração): decisões provisórias
+
+Origem: `/gsd-discuss-phase 53`. O hook de sessão autônoma bloqueou as perguntas; cada área em aberto recebeu a opção mais conservadora e reversível. **Provisórias: o Alex confirma ou troca antes do `/gsd-plan-phase 53`.** Detalhe e motivo em `.planning/phases/53-motor-de-decisao-integracao/53-CONTEXT.md`.
+
+1. **D-01/D-02 Ativação:** env `B3_MOTOR_EXECUTOR` = `off` (padrão e valor do deploy, produção idêntica à de hoje) | `sombra` (legado executa, motor decide em paralelo e loga divergência sem tocar carteira) | `on` (motor executa A1). Valor inválido → `off`. Rollback = env para `off`, sem deploy. Para ir a `on`: ≥ 2 pregões em `sombra` sem divergência não explicada, com aval do Alex. Motivo: a fase mexe no código que executa ordens em produção; tudo reversível sem deploy.
+2. **D-03 Legado:** o caminho legado de A1 não é apagado nesta fase, fica atrás de `modo != "on"`; a grep de prova lista as exceções nominadas. Remoção depois de N pregões em `on`. Diverge do prompt de origem ("remover os caminhos duplicados").
+3. **D-04 Escopo:** só A1 (stop/alvo de ação) migra. A5 e P1 ficam (o motor não tem tipo de entrada nem de ordem a mercado); A2/A3/A4 são Fase 3.
+4. **D-05 Trailing/alvo dinâmico:** cálculo fica no app (ADR-016), antes do `decidir`; cada catraca regrava `criada_em`. Motor sem mudança.
+5. **D-06 HTTP:** com `on`, `/api/cycle`, `run-now` e ciclo imediato só acordam o loop do usuário (fura `intervalMin` uma vez, meta ≤ 5 s); respostas com o mesmo formato, `executed: 0` e `acordado: true`.
+6. **D-07 PUT:** com `on`, sem cotação de rede; cache fresco → 422 se lado errado; sem cache fresco → grava "não validado" (A9). Geometria segue 400. Resposta < 1 s.
+7. **D-08 Insumos:** nenhuma requisição nova; abertura e faixa do dia dos campos que o payload da brapi já traz; sem abertura provada a R2 enfileira; `candles5m` não são buscados (R5 sem `hora_gatilho`).

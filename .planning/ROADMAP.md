@@ -649,3 +649,15 @@ Plans:
 - [x] 52-03-PLAN.md — Wave 3 · R1–R4 e R8 puras, decidir() (R1→R2→R3→R8), checador de faixa 5m, T1/T2/T6 com preços reais
 - [x] 52-04-PLAN.md — Wave 4 · R5 atrasada + watchdog R9, R6 perna vinculada, R7 vencimento (corte 18:00), T3/T4/T5
 - [x] 52-05-PLAN.md — Wave 5 · T7 oráculo NautilusTrader (timebox D-13), ADR-028 com matriz citada, cobertura ≥ 90% e portões de fronteira
+
+### Phase 53: Motor de Decisão — Fase 2: integração
+
+**Goal:** o loop do agente no servidor passa a ser o executor único: chama `boris_engine.decidir` com cotação carimbada (`as_of`, fonte, sessão, abertura, faixa do dia) e aplica cada `Decisao` numa transação SQLite própria, com chave de idempotência persistida; os gatilhos HTTP (`/api/cycle`, `run-now`, ciclo imediato de buy/sell/PUT) deixam de executar e só acordam o loop; `PUT /api/position/{t}` vira validar (R4 → 422) e persistir, sem ciclo e em menos de 1 s; os caminhos de execução duplicados saem, provado por grep. Fase 2 de 5 do prompt do Motor de Decisão (`52-PROMPT-ORIGEM.md`).
+**Depends on:** Phase 52 (PR #79, `boris_engine` 1.1.0 em main 2205f008); quick 261212-men (PR #78, grade B3 por data)
+**Decisões herdadas:** `DECISIONS.md` (2026-12-12, "Motor de Decisão: decisões do dono antes da Fase 2"); `docs/adr/028-semantica-de-ordens.md` §4.1, §4.5, §4.6, §6, §7, §7.1; recon em `.planning/phases/52-motor-de-decisao-nucleo-puro/52-PLANO-FASE0.md` §2–§5
+**Decisões da fase:** `.planning/phases/53-motor-de-decisao-integracao/53-CONTEXT.md`
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (rodar /gsd-plan-phase 53)
