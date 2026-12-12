@@ -641,4 +641,11 @@ Plans:
 5. ADR-028 com a matriz situação × LEAN × Nautilus × B3 × regra adotada, cada célula citada (`caminho::função@SHA`) ou `[a confirmar]`
 6. Nenhuma linha alterada em `server/app/` nem `web/`; suíte canônica verde
 
-Plans: a definir no planejamento da fase.
+**Plans:** 5 plans
+
+Plans:
+- [x] 52-01-PLAN.md — Wave 1 · contrato de dados (D-03), VERSAO_MOTOR/regra_id, guardião AST de pureza (D-02), requirements-dev.txt
+- [x] 52-02-PLAN.md — Wave 2 · calendário B3 por data (grade DST EUA, Cinzas, vencimento), guardião de feriados × app.pregao, T8 + oráculo exchange_calendars
+- [x] 52-03-PLAN.md — Wave 3 · R1–R4 e R8 puras, decidir() (R1→R2→R3→R8), checador de faixa 5m, T1/T2/T6 com preços reais
+- [x] 52-04-PLAN.md — Wave 4 · R5 atrasada + watchdog R9, R6 perna vinculada, R7 vencimento (corte 18:00), T3/T4/T5
+- [x] 52-05-PLAN.md — Wave 5 · T7 oráculo NautilusTrader (timebox D-13), ADR-028 com matriz citada, cobertura ≥ 90% e portões de fronteira
