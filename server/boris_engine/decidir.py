@@ -105,8 +105,19 @@ def _decidir_vencimento(o: Ordem, estado: EstadoMotor, cotacoes: Mapping[str, Co
         if ja in estado.chaves_executadas:
             return [Decisao(o.id, Acao.NADA, R8_IDEMPOTENCIA, "ja_executada",
                             chave_idempotencia=ja)]
-    cot = cotacoes.get(pos.subjacente) if pos is not None else None
+    cot = None
+    if pos is not None:
+        # A12: o fechamento histórico do dia do vencimento tem precedência.
+        cot = (estado.fechamentos.get((pos.subjacente, pos.vencimento))
+               or cotacoes.get(pos.subjacente))
     v = avaliar_vencimento(o, pos, cot, agora, calendario, corte=corte)
+    if (v.acao is Acao.ENFILEIRAR and v.motivo == "sem_fechamento_do_dia"
+            and agora.date() > pos.vencimento):
+        # A12: já passou o dia do vencimento e não há fechamento daquele dia
+        # (nem na cotação nem em `estado.fechamentos`): atraso explícito para
+        # o watchdog/ADR registrarem, em vez de enfileirar mudo para sempre.
+        return [Decisao(o.id, Acao.ENFILEIRAR, R7_VENCIMENTO,
+                        "vencimento_atrasado_sem_fechamento_historico")]
     if v.evento is Evento.ATRIBUICAO:
         # A7/D-08: PROPOSTA sem efeito, aguarda o juiz de opções (Fase 3):
         # ENFILEIRAR, sem Execucao nem chave de idempotência (nada foi

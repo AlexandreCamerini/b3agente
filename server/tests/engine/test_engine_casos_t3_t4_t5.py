@@ -333,6 +333,30 @@ def test_t4_empate_e_sem_exercicio_regra_estrita():
     assert d.evento is Evento.VENCIMENTO_SEM_EXERCICIO
 
 
+def test_t4_a12_laco_parado_na_noite_do_vencimento_usa_o_fechamento_historico():
+    """CALL vence 04/12, laço parado até 07/12 10:30; a cotação corrente do
+    VIVT3 já é de 07/12. Com o fechamento oficial de 04/12 no estado a R7
+    processa (e a chave usa a data do vencimento)."""
+    hoje = {"VIVT3": cot("VIVT3", 35.0, dt(7, 10, 29), sessao=Sessao.CONTINUO)}
+    est = EstadoMotor(ordens=(O_T4,), posicoes_opcao=(CALL,),
+                      fechamentos={("VIVT3", date(2026, 12, 4)):
+                                   cot("VIVT3", 34.38, dt(4, 18, 0), sessao=Sessao.FECHADO)})
+    [d] = decidir(est, hoje, dt(7, 10, 30), CAL)
+    assert (d.acao, d.evento) == (Acao.EXECUTAR, Evento.VENCIMENTO_SEM_EXERCICIO)
+    [ref] = decidir(est_t4(), fech(34.38), dt(4, 18, 0, 0), CAL)
+    assert d.chave_idempotencia == ref.chave_idempotencia
+
+
+def test_t4_a12_sem_fechamento_historico_o_atraso_e_explicito():
+    hoje = {"VIVT3": cot("VIVT3", 35.0, dt(7, 10, 29))}
+    [d] = decidir(est_t4(), hoje, dt(7, 10, 30), CAL)
+    assert (d.acao, d.regra_id, d.motivo) == (
+        Acao.ENFILEIRAR, "R7-VENCIMENTO", "vencimento_atrasado_sem_fechamento_historico")
+    # no próprio dia, a espera pelo fechamento continua com o motivo antigo
+    [d] = decidir(est_t4(), hoje, dt(4, 18, 0), CAL)
+    assert d.motivo == "sem_fechamento_do_dia"
+
+
 def test_t4_a11_cotacao_do_meio_do_call_de_fechamento_nao_e_fechamento():
     """Vencimento 04/12 (inverno): contínuo até 17:55, call até 18:00. Cotação
     de 17:56 ou 17:55:00 exato é do meio do leilão e pode inverter o exercício."""

@@ -159,6 +159,11 @@ class EstadoMotor:
     chaves_executadas: frozenset[str] = frozenset()
     ultimo_tick_em: datetime | None = None
     candles5m: Mapping[str, tuple[Candle5m, ...]] = field(default_factory=dict)
+    # A12: fechamento oficial do SUBJACENTE no dia do vencimento, com data
+    # própria, chave (subjacente, data do vencimento). Sem ele, a R7 só vê a
+    # cotação corrente e, se o laço ficou parado na noite do vencimento, nunca
+    # processaria. Quem alimenta (Fase 2) lê do candle/cotação diária oficial.
+    fechamentos: Mapping[tuple[str, date], Cotacao] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
