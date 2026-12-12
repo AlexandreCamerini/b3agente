@@ -28,8 +28,24 @@ from .tipos import (
     R9_WATCHDOG,
     REGRAS,
 )
+from .calendario import (
+    CalendarioB3,
+    Grade,
+    GRADE_INVERNO_EUA,
+    GRADE_VERAO_EUA,
+    feriados_b3,
+    pascoa,
+    vencimento_mensal,
+)
 
 __all__ = [
+    "CalendarioB3",
+    "Grade",
+    "GRADE_INVERNO_EUA",
+    "GRADE_VERAO_EUA",
+    "feriados_b3",
+    "pascoa",
+    "vencimento_mensal",
     "VERSAO_MOTOR",
     "BRT",
     "Sessao",
