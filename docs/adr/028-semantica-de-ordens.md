@@ -13,7 +13,7 @@
 O pedido original chamava este documento de "ADR-021"; o número está
 ocupado (série 021–027), então o livre é **028**.
 
-Convenção de citação: `caminho::função@SHA:linhas`. LEAN =
+Convenção de citação: `caminho::função@SHA:linhas` (para as funções Nautilus, o número é a linha de abertura da função, conferida no clone esparso fixado; intervalos só onde o trecho foi lido). LEAN =
 `QuantConnect/Lean` no SHA `ae2f7e1` (`ae2f7e1d9e381c3b77f0506757271d1f6d4bcaaf`).
 Nautilus = `nautilus_trader` no SHA `bd3661b`
 (`bd3661b46c54428fc329f1e85049813fa2f5c191`). Só consta aqui o que as
@@ -48,13 +48,13 @@ regra; toda `Decisao`/`Execucao` o carrega.
 | regra_id | Regra |
 |---|---|
 | `R1-FRESCOR` | Cotação sem carimbo, com carimbo além de `agora + 60 s` (`cotacao_no_futuro`) ou mais velha que o limiar não dispara execução (fail-closed: ENFILEIRAR). Revisão A8/ADR028-01: antes o futuro contava idade 0 (como `app.frescor`); erro de fuso (UTC rotulado BRT) fazia cotação de até ~3 h passar por fresca. |
-| `R2-GAP-ABERTURA` | Gatilho cruzado entre pregões executa na abertura real, nunca no preço velho. |
+| `R2-GAP-ABERTURA` | Gatilho cruzado entre pregões executa na abertura real, nunca no preço velho. Só vale para ordem **armada antes do início do contínuo** (`criada_em < início`); `criada_em=None` conta como criada agora e vai à R3 (A2); `criada_em` é a vigência do gatilho atual e deve ser regravado a cada edição. Só na **janela da abertura** (`janela_abertura_s`, 1200 s, A3); depois, gap tardio: pior entre abertura e último. A abertura precisa de prova (faixa do dia ou 1º candle 5m, A1). |
 | `R3-PREGAO-CONTINUO` | Stop/alvo executa no pior caso permitido pelo último negócio, dentro do contínuo. |
 | `R4-LADO-ERRADO` | Stop de venda acima do mercado (ou de compra abaixo) é recusado ao salvar. |
 | `R5-ATRASO` | Após lacuna de ticks, executa no 1º tick válido e marca `atrasada`. |
 | `R6-PERNA-VINCULADA` | Stop da ação com CALL vendida aberta exige duas pernas na mesma decisão ou bloqueia. |
-| `R7-VENCIMENTO` | Vencimento só é processado após o fim do pregão do dia (corte 18:00 BRT, D-08). |
-| `R8-IDEMPOTENCIA` | A mesma ordem no mesmo pregão e regra gera uma única execução. |
+| `R7-VENCIMENTO` | Vencimento só é processado após o fim do pregão do dia (corte 18:00 BRT, D-08), com fechamento carimbado a partir do **fim do call de fechamento** (A11). Posição **comprada** dentro do dinheiro: ENFILEIRAR `exercicio_do_titular_aguarda_juiz` (aguarda o juiz da Fase 3). `ATRIBUICAO` sai como proposta (A7). Sem cotação do dia do vencimento: `fechamentos` no estado (A12) ou ENFILEIRAR `vencimento_atrasado_sem_fechamento_historico`. |
+| `R8-IDEMPOTENCIA` | Uma execução por (ordem, pregão) entre R2/R3/R5: a chave é `hash(ordem_id, data, regra_id)`, mas o motor consulta as três regras, então gravar só a chave da regra que disparou basta e R2 e R3 não coexistem no mesmo dia. Na R7 a data da chave é a do **vencimento** da posição, não a do pregão corrente. Consultada antes do portão R1 (A15). |
 | `R9-WATCHDOG` | Pregão aberto sem tick além do limiar marca o laço como degradado. |
 
 Precedência: **R1 → R2 → R5/R3 → R6 → R8**, e **R7 em trilho próprio**
@@ -67,7 +67,8 @@ ramo à parte: é a R3 com `atrasada=True` quando a lacuna passa de 600 s.
 Regra de preço (D-04): stop de venda executa a `min(gatilho, último)`; stop de
 compra a `max(gatilho, último)`; alvo no limite, nunca melhor que o limite;
 nunca acima do último negócio na venda nem abaixo na compra. Na R2, o stop
-atravessado executa na abertura real; o alvo, no limite.
+atravessado executa na abertura real (só na janela da abertura); o alvo, no
+limite e só se o último ainda estiver no limite ou além (A4).
 
 ## 3. Matriz situação × LEAN × Nautilus × B3 × regra adotada
 
@@ -76,25 +77,25 @@ Caminhos Nautilus completos: `crates/execution/src/matching_engine/` e
 
 | Situação | LEAN | Nautilus | B3 | Regra adotada |
 |---|---|---|---|---|
-| Stop de venda com gap na abertura | Se `Open <= Stop`, preenche em `Open - slip`, nunca no stop: `Common/Orders/Fills/EquityFillModel.cs::StopMarketFill@ae2f7e1:223-236` | Perna de abertura roda com `fill_at_market`; fill no open: `crates/execution/src/matching_engine/mod.rs::process_trades_from_bar@bd3661b`; teste `crates/execution/src/matching_engine/tests.rs::test_bar_gap_stop_fills_at_open@bd3661b` (cobre o caso de compra; simétrico por lado) | Pré-abertura 09:45-10:00 e contínuo a partir das 10:00 (OC 055/2026-VNC, Anexo 2) | **R2**: executa na abertura real (T1; o oráculo T7 confirma 13/13 gaps dentro de 1 tick). Sem `abertura` na cotação, ENFILEIRA. |
-| Stop de venda no contínuo (toque intrabarra) | Dispara se `bar.Low <= StopPrice`; fill em `StopPrice - slip`: `Common/Orders/Fills/EquityFillModel.cs::StopMarketFill@ae2f7e1:222-223,238` | Fill no trigger (book L1 sobre a perna da barra): `crates/execution/src/matching_engine/mod.rs::determine_market_price_and_volume@bd3661b`; critério `bid <= trigger`: `crates/execution/src/matching.rs::is_stop_matched_with_trigger_type@bd3661b` | Contínuo 10:00-17:55 na grade vigente (OC 055/2026-VNC) | **R3**: `min(gatilho, último)`. O motor vê o último negócio, não a barra; pode executar abaixo do trigger e nunca acima (ver seção 5). |
-| Stop de compra (gap e contínuo) | Espelho: `High >= Stop`; se `Open >= Stop`, fill em `Open + slip`: `Common/Orders/Fills/EquityFillModel.cs::StopMarketFill@ae2f7e1:243-258` | Critério `ask >= trigger`; código simétrico por lado: `crates/execution/src/matching.rs::match_stop_order@bd3661b` | idem | **R2/R3** espelhadas: gap na abertura; contínuo `max(gatilho, último)`. |
-| Alvo de venda no contínuo | Dispara só se `bar.High > limit` (estrito); fill em `limit`: `Common/Orders/Fills/EquityFillModel.cs::LimitFill(privado)@ae2f7e1:452-460` | Fill no preço do limite (sem slippage): `crates/execution/src/matching_engine/tests.rs::test_l1_bar_slippage_never_crosses_limit_or_protection_price@bd3661b` | idem | **R3**: executa no limite; nunca melhor que o limite. |
-| Alvo com gap a favor | Melhora para a abertura (`Open > limit` → `Open`): `Common/Orders/Fills/EquityFillModel.cs::LimitFill@ae2f7e1:453-468` | Fica no limite (ordem resting é Maker; sem melhoria): `crates/execution/src/matching_engine/mod.rs::determine_limit_price_and_volume@bd3661b`. Inferência lida do código; sem teste upstream de gap a favor. | idem | **D-04: no limite.** Mais conservador que o LEAN; não manipula resultado para melhor. |
-| Mercado fechado / sessão não contínua | Stop e trailing só no horário regular; sem fill, ordem fica pendente: `Common/Orders/Fills/EquityFillModel.cs::StopMarketFill@ae2f7e1:211-212` | Por evento, não por calendário (`MarketStatus`); só casa com mercado `Open`: `crates/execution/src/matching_engine/mod.rs::iterate_with_mode@bd3661b` | Grade por data; fim de semana/feriado sem pregão (OC 003/2026-VNC e OC 057/2026-VNC) | **R1**: fora do `CONTINUO` pelo calendário próprio, ENFILEIRAR. Fail-closed. |
+| Stop de venda com gap na abertura | Se `Open <= Stop`, preenche em `Open - slip`, nunca no stop: `Common/Orders/Fills/EquityFillModel.cs::StopMarketFill@ae2f7e1:223-236` | Perna de abertura roda com `fill_at_market`; fill no open: `crates/execution/src/matching_engine/mod.rs::process_trades_from_bar@bd3661b:1589`; teste `crates/execution/src/matching_engine/tests.rs::test_bar_gap_stop_fills_at_open@bd3661b:5923` (cobre o caso de compra; simétrico por lado) | Pré-abertura 09:45-10:00 e contínuo a partir das 10:00 (OC 055/2026-VNC, Anexo 2) | **R2**: executa na abertura real (T1; o oráculo T7 confirma 13/13 gaps dentro de 1 tick). Sem `abertura` na cotação, ENFILEIRA. |
+| Stop de venda no contínuo (toque intrabarra) | Dispara se `bar.Low <= StopPrice`; fill em `StopPrice - slip`: `Common/Orders/Fills/EquityFillModel.cs::StopMarketFill@ae2f7e1:222-223,238` | Fill no trigger (book L1 sobre a perna da barra): `crates/execution/src/matching_engine/mod.rs::determine_market_price_and_volume@bd3661b:4488`; critério `bid <= trigger`: `crates/execution/src/matching.rs::is_stop_matched_with_trigger_type@bd3661b:436` | Contínuo 10:00-17:55 na grade vigente (OC 055/2026-VNC) | **R3**: `min(gatilho, último)`. O motor vê o último negócio, não a barra; pode executar abaixo do trigger e nunca acima (ver seção 5). |
+| Stop de compra (gap e contínuo) | Espelho: `High >= Stop`; se `Open >= Stop`, fill em `Open + slip`: `Common/Orders/Fills/EquityFillModel.cs::StopMarketFill@ae2f7e1:243-258` | Critério `ask >= trigger`; código simétrico por lado: `crates/execution/src/matching.rs::match_stop_order@bd3661b:565` | idem | **R2/R3** espelhadas: gap na abertura; contínuo `max(gatilho, último)`. |
+| Alvo de venda no contínuo | Dispara só se `bar.High > limit` (estrito); fill em `limit`: `Common/Orders/Fills/EquityFillModel.cs::LimitFill(privado)@ae2f7e1:452-460` | Fill no preço do limite (sem slippage): `crates/execution/src/matching_engine/tests.rs::test_l1_bar_slippage_never_crosses_limit_or_protection_price@bd3661b:6819` | idem | **R3**: executa no limite; nunca melhor que o limite. |
+| Alvo com gap a favor | Melhora para a abertura (`Open > limit` → `Open`): `Common/Orders/Fills/EquityFillModel.cs::LimitFill@ae2f7e1:453-468` | Fica no limite (ordem resting é Maker; sem melhoria): `crates/execution/src/matching_engine/mod.rs::determine_limit_price_and_volume@bd3661b:4323`. Inferência lida do código; sem teste upstream de gap a favor. | idem | **D-04: no limite.** Mais conservador que o LEAN; não manipula resultado para melhor. |
+| Mercado fechado / sessão não contínua | Stop só no horário regular: `Common/Orders/Fills/EquityFillModel.cs::StopMarketFill@ae2f7e1:211-212`; trailing idem, em outro arquivo: `Common/Orders/Fills/FillModel.cs::TrailingStopFill@ae2f7e1:406-416` (`IsExchangeOpen` na linha 416). Sem fill, a ordem fica pendente | Por evento, não por calendário (`MarketStatus`); só casa com mercado `Open`: `crates/execution/src/matching_engine/mod.rs::iterate_with_mode@bd3661b:3945` | Grade por data; fim de semana/feriado sem pregão (OC 003/2026-VNC e OC 057/2026-VNC) | **R1**: fora do `CONTINUO` pelo calendário próprio, ENFILEIRAR. Fail-closed. |
 | Leilão de abertura e de volatilidade | Sem equivalente citado (`[a confirmar]`) | Sem equivalente citado | Sem negociação contínua em leilão; ofertas stop não podem ser registradas durante leilão (Manual de Procedimentos Operacionais de Negociação, 16/06/2025); percentuais e duração por ativo `[a confirmar]` | `Sessao.LEILAO`/`PRE`/`CALL` não executam (R1). Estado de leilão de volatilidade não é produzido pela fonte atual (Fase 2). |
-| Dado velho | Para gatilho: só barra com fim posterior à criação da ordem: `Common/Orders/Fills/EquityFillModel.cs::GetBestEffortTradeBar@ae2f7e1:1032-1037`. Janela `StalePriceTimeSpan` só para market; default `[a confirmar]` | Trailing descarta preço velho após reabertura: `crates/execution/src/matching_engine/mod.rs::trailing_market_prices@bd3661b` | n/a | **R1**: `max_idade_s` (default 900 s); sem carimbo, de outro dia BRT, anterior ao início do contínuo ou no futuro além de 60 s (`cotacao_no_futuro`) rejeita; ENFILEIRAR. Diverge de `app.frescor`, que conta idade 0 para o futuro (Fase 2 reconcilia). |
+| Dado velho | Para gatilho: só barra com fim posterior à criação da ordem: `Common/Orders/Fills/EquityFillModel.cs::GetBestEffortTradeBar@ae2f7e1:1032-1037`. Janela `StalePriceTimeSpan` só para market; default `[a confirmar]` | Trailing descarta preço velho após reabertura: `crates/execution/src/matching_engine/mod.rs::trailing_market_prices@bd3661b:4206` | n/a | **R1**: `max_idade_s` (default 900 s); sem carimbo, de outro dia BRT, anterior ao início do contínuo ou no futuro além de 60 s (`cotacao_no_futuro`) rejeita; ENFILEIRAR. Diverge de `app.frescor`, que conta idade 0 para o futuro (Fase 2 reconcilia). |
 | "Houve negócio no dia" | O LEAN não checa volume: `Common/Orders/Fills/EquityFillModel.cs::GetBestEffortTradeBar@ae2f7e1:995-1024,1032-1037` | Sem equivalente citado | n/a | Regra **própria do Boris+**: `houve_negocio_no_dia=False` não executa (R1). Entrada derivada na Fase 2. |
 | Lacuna de ticks / atraso (R5) | Sem barra nova após a ordem, sem fill: `Common/Orders/Fills/EquityFillModel.cs::GetBestEffortTradeBar@ae2f7e1:1033-1037` | Sem equivalente citado | n/a | **R5**: executa no 1º tick válido, `atrasada=True`; `hora_gatilho` reconstruída dos candles 5m, ou `None` com motivo (D-06); nunca inventa a hora. |
-| Trailing: disparo × reancoragem | Fill antes do update: `Common/Orders/Fills/FillModel.cs::TrailingStopFill@ae2f7e1:455-460` (5c); âncora só avança: `Common/Orders/TrailingStopOrder.cs::TryUpdateStopPrice@ae2f7e1:155-171` | Disparo avaliado com o trigger antigo, atualização pós-matching: `crates/execution/src/matching_engine/mod.rs::maintain_orders_after_match@bd3661b` (4d); ratchet: `crates/execution/src/trailing.rs::trailing_stop_calculate@bd3661b` | n/a | Disparo avaliado com o **gatilho vigente antes de qualquer reancoragem**. A reancoragem segue no ADR-016 até a Fase 2. |
-| Stop e alvo na mesma barra | `[a confirmar]` (não aberto) | Só pela ordem das pernas, padrão O→H→L→C, alvo antes do stop (viés otimista para long): `crates/execution/src/matching_engine/mod.rs::bar_high_first@bd3661b` | n/a | O motor vê **ticks**, não barras: vale o que chegar primeiro. O T7 só cobre stop isolado. |
+| Trailing: disparo × reancoragem | Fill antes do update: `Common/Orders/Fills/FillModel.cs::TrailingStopFill@ae2f7e1:455-460` (5c); âncora só avança: `Common/Orders/TrailingStopOrder.cs::TryUpdateStopPrice@ae2f7e1:155-171` | Disparo avaliado com o trigger antigo, atualização pós-matching: `crates/execution/src/matching_engine/mod.rs::maintain_orders_after_match@bd3661b:4042` (4d); ratchet: `crates/execution/src/trailing.rs::trailing_stop_calculate@bd3661b:44` | n/a | Disparo avaliado com o **gatilho vigente antes de qualquer reancoragem**. A reancoragem segue no ADR-016 até a Fase 2. |
+| Stop e alvo na mesma barra | `[a confirmar]` (não aberto) | Só pela ordem das pernas, padrão O→H→L→C, alvo antes do stop (viés otimista para long): `crates/execution/src/matching_engine/mod.rs::bar_high_first@bd3661b:1875` | n/a | O motor vê **ticks**, não barras: vale o que chegar primeiro. O T7 só cobre stop isolado. |
 | Fill parcial | Inexistente: `FillQuantity = order.Quantity`: `Common/Orders/Fills/EquityFillModel.cs::LimitFill@ae2f7e1:438,457` | Sem equivalente citado | n/a | **Tudo-ou-nada** por desenho (`CLAUDE.md`, achado C-14); não implementar fill parcial. |
-| Stop do lado errado ao salvar | Sem equivalente citado | `reject_stop_orders` (default `true`) rejeita stop já "no mercado": `crates/execution/src/matching_engine/mod.rs::process_trailing_stop_order@bd3661b` | n/a | **R4**: `validar_ordem_ao_salvar` devolve 422 com sugestão "vender a mercado". Hoje `setups.validar_marcos` recusa com 400 (rota HTTP é Fase 2). |
+| Stop do lado errado ao salvar | Sem equivalente citado | `reject_stop_orders` rejeita stop já "no mercado": `crates/execution/src/matching_engine/mod.rs::process_stop_market_order@bd3661b:3759-3772` (rejeição nas linhas 3769-3772; `process_stop_limit_order@bd3661b:3782` idem); default `true`: `crates/execution/src/matching_engine/config.rs::reject_stop_orders@bd3661b:36-37`. (`process_trailing_stop_order@bd3661b:3867` só rejeita quando o `activation_price` do trailing já está no mercado: é outro caso.) | n/a | **R4**: `validar_ordem_ao_salvar` devolve 422 com sugestão "vender a mercado"; só valida contra cotação válida (R1), senão recusa 409 `sem_cotacao_valida_para_validar` (A9). Hoje `setups.validar_marcos` recusa com 400 (rota HTTP é Fase 2). |
 | Perna vinculada (CALL vendida) | Sem equivalente | Sem equivalente | n/a | **R6**: decisão composta (ação + recompra da call, mesmo `grupo`) ou bloqueio; transação é da Fase 3; ADR-026 é o precedente. |
 | Vencimento / exercício | Sem equivalente | Sem equivalente | Exercício automático a partir de 19:15; call exercida se referência > strike, put se < (OC 055/2026-VNC, Anexo 3, nota 1); séries vincendas negociam até 16:45. Estilo (americano/europeu) por série: `[a confirmar]`. R$ 0,01 de lucro mínimo do material "Exercício Automático de Opções sobre Ações" (2021), vigência `[a confirmar]` | **R7**: só após 18:00 BRT (D-08), compara fechamento do subjacente e strike, **estrito** (`>`/`<`). Sem assumir estilo. |
-| Idempotência | Sem equivalente citado | Sem equivalente citado | n/a | **R8**: chave = hash de (`ordem_id`, data do pregão BRT, `regra_id`); nunca do timestamp do tick. |
+| Idempotência | Sem equivalente citado | Sem equivalente citado | n/a | **R8**: chave = hash de (`ordem_id`, data do pregão BRT, `regra_id`); nunca do timestamp do tick. Uma execução por (ordem, pregão) entre R2/R3/R5; na R7 a data é a do vencimento. Saídas da mesma posição (ticker + lado) são exclusivas por pregão (A13): a de menor id executa, as demais viram NADA `saida_concorrente_na_mesma_posicao`. |
 | Watchdog | Sem equivalente | Sem equivalente | n/a | **R9**: contínuo aberto e mais de 600 s sem tick = degradado (ver seção 4). |
-| Calendário | Sem equivalente citado | Sem calendário embutido (`crates/execution/src/matching_engine/mod.rs::process_status@bd3661b`); BVMF (`exchange_calendars`) é o oráculo do T8 | Grade muda com o horário de verão dos EUA (OC 055/2026-VNC; OC 005/2026-PRE); feriados e Quarta-feira de Cinzas (OC 003/2026-VNC, OC 057/2026-VNC); 24/12 e 31/12 sem sessão | Tabela própria por data em `boris_engine/calendario.py`, guardião contra `app.pregao.feriados`. Grade 2027 `[a confirmar]`. |
+| Calendário | Sem equivalente citado | Sem calendário embutido (`crates/execution/src/matching_engine/mod.rs::process_status@bd3661b:2070`); BVMF (`exchange_calendars`) é o oráculo do T8 | Grade muda com o horário de verão dos EUA (OC 055/2026-VNC; OC 005/2026-PRE); feriados e Quarta-feira de Cinzas (OC 003/2026-VNC, OC 057/2026-VNC); 24/12 e 31/12 sem sessão | Tabela própria por data em `boris_engine/calendario.py`, guardião contra `app.pregao.feriados`. Grade 2027 `[a confirmar]`. |
 
 ## 4. Divergências e pendências (expostas, não resolvidas aqui)
 
@@ -105,7 +106,12 @@ Caminhos Nautilus completos: `crates/execution/src/matching_engine/` e
 `regularMarketOpen` (com `regularMarketTime` como carimbo) ou, no Yahoo v8,
 que não traz abertura, o 1º candle 5m do dia. `sessao` e
 `houve_negocio_no_dia` precisam ser derivados do calendário e do volume. Sem
-`abertura` a R2 não executa: ENFILEIRA.
+`abertura` a R2 não executa: ENFILEIRA. `abertura` não tem carimbo próprio:
+a R2 só a usa com prova de que é a do dia (A1), isto é, dentro de
+[`minima`, `maxima`] do dia e/ou igual à abertura do 1º candle 5m do dia em
+`estado.candles5m`; sem prova (`abertura_sem_prova`) ou com contradição
+(`abertura_inconsistente`) ENFILEIRA. A Fase 2 deve preencher `minima`/`maxima`
+do dia ou fornecer os candles.
 
 ### 4.2 Watchdog: 600 s × 750 s
 
@@ -118,8 +124,10 @@ dispara.
 
 ### 4.3 ATRIBUICAO × ADR-023 D1/D2
 
-O motor expõe `ATRIBUICAO` e `VENCIMENTO_SEM_EXERCICIO` como decisões sem
-efeito. `ATRIBUICAO` (entrega da ação ao strike) contradiz o ADR-023 D1/D2
+O motor expõe `ATRIBUICAO` como **proposta** (`ENFILEIRAR`, motivo
+`proposto_aguarda_juiz`, sem `Execucao` nem chave; A7) e
+`VENCIMENTO_SEM_EXERCICIO` como `EXECUTAR` com `execucao=None` (baixa da
+posição da opção, sem preço; o executor não pode ler `d.execucao` ali). `ATRIBUICAO` (entrega da ação ao strike) contradiz o ADR-023 D1/D2
 (recompra sintética pelo intrínseco). **Proposto — aguarda o juiz de opções
 (Fase 3).** O ADR-023 não foi editado.
 
@@ -153,8 +161,13 @@ devolve `codigo=422`; a rota passa a usá-lo na Fase 2.
 
 ### 4.7 R2 na venda × "nunca acima do último"
 
-Na R2 o stop de venda executa na abertura **mesmo com o último abaixo dela**.
-O "nunca acima do último" vale para a R3. Foi o caso do T1.
+Na R2 o stop de venda executa na abertura **mesmo com o último abaixo dela**,
+mas só na janela da abertura (`janela_abertura_s`, 1200 s: cobre os ticks de
+10:12 e 10:16 do T1). Fora dela vale o gap tardio: `min(abertura, último)` na
+venda, `max` na compra, nunca acima do mercado de agora (A3). O "nunca acima
+do último" vale para R3, gap tardio e alvo (A4). Trade-off: dentro dos 20 min
+da janela o stop ainda pode vender acima do último (T1 exige 27,89 com último
+27,80).
 
 ### 4.8 Regras sem fonte oficial
 
@@ -162,6 +175,27 @@ Parâmetros de leilão de volatilidade, contrary exercise, grade de verão 2027,
 estilo por série, `StalePriceTimeSpan` do LEAN e semânticas stop+alvo do LEAN:
 todos `[a confirmar]`, com a regra conservadora adotada (não executar, ou
 executar no pior caso).
+
+### 4.9 Revisão pós-fase (`VERSAO_MOTOR` 1.1.0)
+
+A revisão independente da Fase 1 mudou o comportamento abaixo. Cada item tem
+guardião de teste (os guardiões antigos foram atualizados com nota, não
+apagados).
+
+| Achado | Mudança |
+|---|---|
+| A1 | Abertura só vale com prova (faixa do dia ou 1º candle 5m). |
+| A2 | `criada_em=None` conta como criada agora (R3), nunca R2. Contrato Fase 2: `criada_em` = vigência do gatilho atual; regravar a cada edição. |
+| A3/A4 | R2 só na janela da abertura; depois, gap tardio (pior entre abertura e último). Alvo nunca executa acima do último. |
+| A5 | Stop cruzado em barra da lacuna, com preço de volta ao lado bom, executa no 1º tick válido a `min(gatilho, último)` (venda) com `atrasada=True`, só se `criada_em` existir e a barra for posterior à ordem. Só stop: alvo abaixo do limite violaria D-04. |
+| A6 | R6 por existência de CALL vendida aberta sobre o subjacente (com ou sem link). Link inexistente ou que não casa bloqueia. |
+| A7 | `ATRIBUICAO` = `ENFILEIRAR proposto_aguarda_juiz`, sem `Execucao`. |
+| A8 | Carimbo além de `agora + 60 s` é recusado (`cotacao_no_futuro`). Diverge de `app.frescor`. |
+| A9 | `validar_ordem_ao_salvar(ordem, cotacao, agora)` exige cotação válida (R1), senão 409. Limitação para a Fase 2: à noite e em fim de semana não se salva stop; a rota deve mostrar "mercado fechado". |
+| A11 | Fechamento da R7 = cotação a partir do fim do call (`Calendario.fim_call`). |
+| A12 | `EstadoMotor.fechamentos[(subjacente, vencimento)]`; sem ele após o dia, ENFILEIRAR `vencimento_atrasado_sem_fechamento_historico` (o watchdog/Fase 4 deve registrar). |
+| A13 | Premissa: ticker + lado = uma posição (o estado não traz a quantidade). Saídas concorrentes: a de menor id executa, as demais NADA. Saída parcial em lotes separados exige o modelo da Fase 2. Ao executar uma saída, o executor deve cancelar as irmãs: o motor só impede a dupla venda no mesmo dia. |
+| A15 | R8 antes do portão R1. |
 
 ## 5. T7: oráculo NautilusTrader
 
@@ -184,7 +218,7 @@ anterior × 0,99) e, quando a abertura gapeia, um "gap" (abertura + 0,05).
 
 A divergência é de semântica, não defeito (D-04): no toque intrabarra o
 Nautilus preenche no gatilho (book L1 sobre a perna da barra,
-`crates/execution/src/matching_engine/mod.rs::determine_market_price_and_volume@bd3661b`);
+`crates/execution/src/matching_engine/mod.rs::determine_market_price_and_volume@bd3661b:4488`);
 o motor vê o **último negócio** e executa a `min(gatilho, último)`, que na
 perna L é a mínima. Diferenças vistas: de -0,02 a -0,24 (ex.: MGLU3 02/12,
 gatilho 11,93, motor 11,69). O motor fica igual ou pior que o oráculo, nunca
