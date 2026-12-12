@@ -669,3 +669,13 @@ def test_payload_atrasado_segue_o_fim_do_call_no_inverno():
     assert cedo["card"]["atrasado"] is False
     tarde = dnb.payload_para(c, "u1", "estudo", dt(18, 30, "2026-12-15"))
     assert tarde["card"]["atrasado"] is True
+
+
+def test_maybe_run_espera_o_snapshot_ate_18h40_no_inverno(monkeypatch):
+    c = _conn()
+    rede = Rede(monkeypatch)
+    # 14/12/2026, 18:25: dentro da janela do job (padrão 18:20), snapshot do dia
+    # ainda não gravado e a espera vai até 18:40 => nada roda (nem rede).
+    assert _run(dnb.maybe_run(c, dt(18, 25, "2026-12-14"))) is None
+    assert rede.calls == [] and rede.ibov_calls == 0
+    assert dnb.last_run_date(c) is None
