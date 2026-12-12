@@ -148,3 +148,22 @@ def test_market_status_devolve_fechamento_da_grade_do_dia(monkeypatch):
     assert body["fechamento"] == "17:55" and body["abertura"] == "10:00"
     assert body["regime"] == "inverno_eua"
     assert body["aberto"] is True and body["diaDePregao"] is True
+
+
+# --- 2026-12-12 (quick 261212-men, REGRA-04): Quarta-feira de Cinzas ----------
+# O contínuo só abre às 13:00 (OC 003/2026-VNC e OC 057/2026-VNC). Páscoa 2027 =
+# 28/03, então Cinzas = 10/02/2027 (dentro da vigência de inverno).
+
+def test_quarta_de_cinzas_abre_as_13h():
+    from datetime import date, datetime
+    from app import pregao
+    cinzas = date(2027, 2, 10)
+    assert pregao.grade(cinzas).abertura == (13, 0)
+    assert pregao.grade(cinzas).fechamento == (17, 55)
+    assert pregao.grade(cinzas).regime == "inverno_eua"
+    em = lambda h, m: datetime(2027, 2, 10, h, m, tzinfo=pregao.BRT)  # noqa: E731
+    assert pregao.in_market_hours(em(10, 30)) is False
+    assert pregao.in_market_hours(em(12, 59)) is False
+    assert pregao.in_market_hours(em(13, 0)) is True
+    # o dia seguinte volta à abertura normal
+    assert pregao.grade(date(2027, 2, 11)).abertura == (10, 0)

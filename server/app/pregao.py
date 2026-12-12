@@ -159,9 +159,7 @@ def agora_brt() -> datetime:
     return datetime.now(BRT)
 
 
-def grade(d: date = None) -> Grade:
-    """Grade horária da B3 na data `d`: env, depois tabela, depois envelope."""
-    d = d or agora_brt().date()
+def _grade_base(d: date) -> Grade:
     for ini, fim, g in _vigencias_da_env():
         if ini <= d <= fim:
             return g
@@ -169,6 +167,19 @@ def grade(d: date = None) -> Grade:
         if ini <= d <= fim:
             return g
     return GRADE_A_CONFIRMAR
+
+
+def grade(d: date = None) -> Grade:
+    """Grade horária da B3 na data `d`: env, depois tabela, depois envelope.
+
+    Quarta-feira de Cinzas (Páscoa − 46): o contínuo só abre às 13:00 (OC
+    003/2026-VNC e OC 057/2026-VNC; 2026-12-12, REGRA-04). O resto da grade
+    do dia não muda."""
+    d = d or agora_brt().date()
+    g = _grade_base(d)
+    if d == _pascoa(d.year) - timedelta(days=46):
+        g = g._replace(abertura=(13, 0))
+    return g
 
 
 def apos_fim_call(d: date, minutos: int) -> tuple:
