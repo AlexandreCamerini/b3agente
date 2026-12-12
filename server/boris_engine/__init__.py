@@ -36,6 +36,7 @@ from .regras import (
     validar_ordem_ao_salvar,
 )
 from .idempotencia import chave_idempotencia
+from .decidir import decidir
 from .calendario import (
     CalendarioB3,
     Grade,
@@ -53,6 +54,7 @@ __all__ = [
     "avaliar_gap_abertura",
     "validar_ordem_ao_salvar",
     "chave_idempotencia",
+    "decidir",
     "CalendarioB3",
     "Grade",
     "GRADE_INVERNO_EUA",
