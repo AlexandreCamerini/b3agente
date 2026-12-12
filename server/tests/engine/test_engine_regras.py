@@ -229,7 +229,7 @@ def test_r3_ordem_de_vencimento_nao_e_avaliada_aqui():
 def test_r4_stop_venda_acima_do_mercado_422_t2():
     """T2 base: stop de venda 9,85 com mercado 9,75 (MGLU3 04/12)."""
     as_of = datetime(2026, 12, 4, 12, 31, tzinfo=BRT)
-    v = validar_ordem_ao_salvar(ordem(gatilho=9.85, ticker="MGLU3"), cot(9.75, as_of, ticker="MGLU3"))
+    v = validar_ordem_ao_salvar(ordem(gatilho=9.85, ticker="MGLU3"), cot(9.75, as_of, ticker="MGLU3"), as_of + timedelta(seconds=1))
     assert isinstance(v, ResultadoValidacao)
     assert (v.ok, v.codigo, v.regra_id) == (False, 422, "R4-LADO-ERRADO")
     assert v.motivo == "stop_de_venda_acima_do_mercado"
@@ -238,27 +238,27 @@ def test_r4_stop_venda_acima_do_mercado_422_t2():
 
 
 def test_r4_stop_venda_igual_ao_ultimo_422_e_abaixo_ok():
-    assert validar_ordem_ao_salvar(ordem(gatilho=9.75), cot(9.75)).codigo == 422
-    v = validar_ordem_ao_salvar(ordem(gatilho=9.70), cot(9.75))
+    assert validar_ordem_ao_salvar(ordem(gatilho=9.75), cot(9.75), DIA).codigo == 422
+    v = validar_ordem_ao_salvar(ordem(gatilho=9.70), cot(9.75), DIA)
     assert (v.ok, v.codigo) == (True, None)
 
 
 def test_r4_espelhos():
-    v = validar_ordem_ao_salvar(ordem(lado=Lado.COMPRA, gatilho=10.0), cot(10.0))
+    v = validar_ordem_ao_salvar(ordem(lado=Lado.COMPRA, gatilho=10.0), cot(10.0), DIA)
     assert (v.ok, v.codigo, v.motivo) == (False, 422, "stop_de_compra_abaixo_do_mercado")
     assert "comprar a mercado" in v.sugestao
-    assert validar_ordem_ao_salvar(ordem(lado=Lado.COMPRA, gatilho=10.1), cot(10.0)).ok
-    v = validar_ordem_ao_salvar(ordem(TipoOrdem.ALVO, Lado.VENDA, 30.0), cot(30.0))
+    assert validar_ordem_ao_salvar(ordem(lado=Lado.COMPRA, gatilho=10.1), cot(10.0), DIA).ok
+    v = validar_ordem_ao_salvar(ordem(TipoOrdem.ALVO, Lado.VENDA, 30.0), cot(30.0), DIA)
     assert (v.ok, v.codigo) == (False, 422) and "vender a mercado" in v.sugestao
-    assert validar_ordem_ao_salvar(ordem(TipoOrdem.ALVO, Lado.VENDA, 30.1), cot(30.0)).ok
-    v = validar_ordem_ao_salvar(ordem(TipoOrdem.ALVO, Lado.COMPRA, 20.0), cot(20.0))
+    assert validar_ordem_ao_salvar(ordem(TipoOrdem.ALVO, Lado.VENDA, 30.1), cot(30.0), DIA).ok
+    v = validar_ordem_ao_salvar(ordem(TipoOrdem.ALVO, Lado.COMPRA, 20.0), cot(20.0), DIA)
     assert (v.ok, v.codigo) == (False, 422) and "comprar a mercado" in v.sugestao
-    assert validar_ordem_ao_salvar(ordem(TipoOrdem.ALVO, Lado.COMPRA, 19.9), cot(20.0)).ok
+    assert validar_ordem_ao_salvar(ordem(TipoOrdem.ALVO, Lado.COMPRA, 19.9), cot(20.0), DIA).ok
 
 
 def test_r4_vencimento_ok_e_nunca_devolve_decisao():
     o = Ordem(id="V", tipo=TipoOrdem.VENCIMENTO, lado=Lado.VENDA, ticker="X", qtd=1, gatilho=36.4)
-    v = validar_ordem_ao_salvar(o, cot(10.0))
+    v = validar_ordem_ao_salvar(o, cot(10.0), DIA)
     assert isinstance(v, ResultadoValidacao) and v.ok
 
 
@@ -271,3 +271,31 @@ def test_r8_chave_sha256_estavel():
     assert k != chave_idempotencia("T2", date(2026, 12, 11), "R2-GAP-ABERTURA")
     assert k != chave_idempotencia("T1", date(2026, 12, 12), "R2-GAP-ABERTURA")
     assert k != chave_idempotencia("T1", date(2026, 12, 11), "R3-PREGAO-CONTINUO")
+
+
+# ---------------------------------------------------------------- R4 x R1 (A9)
+
+def test_r4_a9_cotacao_velha_ou_fechada_nao_valida_stop():
+    """MGLU3 04/12 12:31: stop 9,85 contra a cotação da véspera (9,90,
+    FECHADO, sem negócio) dava ok e o tick seguinte executava na hora."""
+    agora = datetime(2026, 12, 4, 12, 31, tzinfo=BRT)
+    vespera = Cotacao(ticker="MGLU3", preco=9.90, as_of=datetime(2026, 12, 3, 18, 0, tzinfo=BRT),
+                      fonte="yahoo", sessao=Sessao.FECHADO, houve_negocio_no_dia=False)
+    v = validar_ordem_ao_salvar(ordem(gatilho=9.85, ticker="MGLU3"), vespera, agora)
+    assert (v.ok, v.codigo) == (False, 409)
+    assert v.motivo.startswith("sem_cotacao_valida_para_validar:")
+
+
+@pytest.mark.parametrize("preco", [float("nan"), 0.0, None, -1.0])
+def test_r4_a9_preco_invalido_nunca_e_ok(preco):
+    for o in (ordem(gatilho=9.85), ordem(lado=Lado.COMPRA, gatilho=9.85)):
+        v = validar_ordem_ao_salvar(o, cot(preco), DIA)
+        assert (v.ok, v.codigo, v.motivo) == (
+            False, 409, "sem_cotacao_valida_para_validar:preco_invalido")
+
+
+def test_r4_a9_cotacao_atrasada_e_no_futuro_recusam():
+    v = validar_ordem_ao_salvar(ordem(gatilho=27.0), cot(), DIA + timedelta(minutes=20))
+    assert (v.ok, v.codigo) == (False, 409) and v.motivo.endswith("cotacao_atrasada")
+    v = validar_ordem_ao_salvar(ordem(gatilho=27.0), cot(), DIA - timedelta(hours=3))
+    assert (v.ok, v.codigo) == (False, 409) and v.motivo.endswith("cotacao_no_futuro")

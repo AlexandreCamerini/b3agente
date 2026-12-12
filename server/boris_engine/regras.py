@@ -146,12 +146,22 @@ def avaliar_continuo(ordem: Ordem, cotacao: Cotacao) -> ResultadoRegra:
 
 # ------------------------------------------------------------------ R4
 
-def validar_ordem_ao_salvar(ordem: Ordem, cotacao: Cotacao) -> ResultadoValidacao:
+def validar_ordem_ao_salvar(ordem: Ordem, cotacao: Cotacao, agora: datetime, *,
+                            max_idade_s: int = 900,
+                            inicio_continuo: datetime | None = None) -> ResultadoValidacao:
     """R4-LADO-ERRADO (LEAN 4, Nautilus 4a): recusa ao SALVAR o gatilho que já
     estaria disparado (stop de venda >= mercado, stop de compra <= mercado,
     alvo de venda <= mercado, alvo de compra >= mercado). Devolve
     ResultadoValidacao, nunca Decisao: R4 não vira execução implícita (D-05).
     Incidente MGLU3 04/12: stop de venda 9,85 com mercado 9,75.
+
+    Revisão A9: a validação só vale contra cotação VÁLIDA (R1, `avaliar_frescor`
+    com `agora`): cotação velha, fechada, sem negócio, de outro dia, no futuro
+    ou com preço NaN/0/None não prova o lado do mercado e aceitar o stop contra
+    ela é a "execução implícita" que a R4 proíbe. Sem cotação válida devolve
+    recusa 409 `sem_cotacao_valida_para_validar:<motivo>` (nunca ok). Limitação
+    para a Fase 2: à noite/fim de semana não se salva stop (a rota deve mostrar
+    o estado "mercado fechado" em vez de tentar validar).
     """
     def recusa(motivo: str, sugestao: str) -> ResultadoValidacao:
         return ResultadoValidacao(False, 422, R4_LADO, motivo, sugestao, cotacao.as_of)
@@ -159,6 +169,13 @@ def validar_ordem_ao_salvar(ordem: Ordem, cotacao: Cotacao) -> ResultadoValidaca
     ok = ResultadoValidacao(True, None, R4_LADO, None, None, cotacao.as_of)
     if ordem.tipo not in _TIPOS_STOP + _TIPOS_ALVO:
         return ok
+    valida, motivo_r1 = avaliar_frescor(cotacao, agora, max_idade_s,
+                                        inicio_continuo=inicio_continuo)
+    if not valida:
+        return ResultadoValidacao(
+            False, 409, R4_LADO, f"sem_cotacao_valida_para_validar:{motivo_r1}",
+            "Sem cotação válida e recente não dá para conferir o gatilho; "
+            "aguarde o pregão contínuo com dados atualizados.", cotacao.as_of)
     g, u = ordem.gatilho, cotacao.preco
     venda = ordem.lado is Lado.VENDA
     if ordem.tipo in _TIPOS_STOP:

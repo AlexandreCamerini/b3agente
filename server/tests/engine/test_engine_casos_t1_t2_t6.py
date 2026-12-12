@@ -147,7 +147,7 @@ def test_t2_salvar_stop_venda_9_85_com_mercado_9_75_da_422():
     o = Ordem(id="T2", tipo=TipoOrdem.STOP_LOSS, lado=Lado.VENDA, ticker="MGLU3",
               qtd=3000, gatilho=9.85)
     c = cot("MGLU3", 9.75, dt(4, 12, 31))
-    v = validar_ordem_ao_salvar(o, c)
+    v = validar_ordem_ao_salvar(o, c, dt(4, 12, 31, 30))
     assert (v.ok, v.codigo) == (False, 422)
     assert "vender a mercado" in v.sugestao
 
