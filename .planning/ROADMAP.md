@@ -625,3 +625,27 @@ Plans:
 - [ ] 51-10-PLAN.md — Wave 6 · integração em App.jsx: slot no Acompanhar, streak de decisão BRT, decision_day, vistos, toggle de config, toque no push
 - [ ] 51-11-PLAN.md — Wave 7 · suíte canônica, emenda D-16 no texto de ENG-11 e checkpoint do Alex (com premissas P-A..P-D) no web e no iPhone
 
+
+### Phase 52: Motor de Decisão de Ordens — núcleo puro e casos de referência
+
+**Goal:** pacote `server/boris_engine/` puro e determinístico com `decidir(estado, cotacoes, relogio, calendario) -> list[Decisao]`, regras R1–R8 versionadas, watchdog R9 puro, calendário de sessões B3 e os casos de referência T1–T8 com os preços reais do incidente de 30/11–11/12. Sem integração: `server/app/` e `web/` não mudam. Fase 1 de 5 do prompt do Motor de Decisão (`52-PROMPT-ORIGEM.md`); as Fases 2–5 (integração/executor único, opções com juiz, observabilidade, MCP read-only) viram fases próprias.
+**Depends on:** quick 261211-psj (Motor 0.5, PR #77)
+**Decisões:** `.planning/phases/52-motor-de-decisao-nucleo-puro/52-CONTEXT.md` (D-01..D-16); plano da Fase 0 em `52-PLANO-FASE0.md`; ADR novo `docs/adr/028-semantica-de-ordens.md`
+
+**Success Criteria** (what must be TRUE):
+
+1. `pytest server/tests/engine -q` verde na venv compartilhada (oráculos pulados) e na venv lateral (oráculos rodando)
+2. Cobertura de linhas de `boris_engine` ≥ 90%
+3. Guardião AST de pureza verde: nenhum import de `app`/rede/SQLite/asyncio, nenhum relógio global, nenhum env
+4. T1: RENT3 enfileira com a cotação de 10/12 e executa a 27,89 na abertura real, nunca a 27,16; T2: stop 9,85 com mercado 9,75 → 422; execuções dentro da faixa mín–máx do candle 5m
+5. ADR-028 com a matriz situação × LEAN × Nautilus × B3 × regra adotada, cada célula citada (`caminho::função@SHA`) ou `[a confirmar]`
+6. Nenhuma linha alterada em `server/app/` nem `web/`; suíte canônica verde
+
+**Plans:** 5 plans
+
+Plans:
+- [x] 52-01-PLAN.md — Wave 1 · contrato de dados (D-03), VERSAO_MOTOR/regra_id, guardião AST de pureza (D-02), requirements-dev.txt
+- [x] 52-02-PLAN.md — Wave 2 · calendário B3 por data (grade DST EUA, Cinzas, vencimento), guardião de feriados × app.pregao, T8 + oráculo exchange_calendars
+- [x] 52-03-PLAN.md — Wave 3 · R1–R4 e R8 puras, decidir() (R1→R2→R3→R8), checador de faixa 5m, T1/T2/T6 com preços reais
+- [x] 52-04-PLAN.md — Wave 4 · R5 atrasada + watchdog R9, R6 perna vinculada, R7 vencimento (corte 18:00), T3/T4/T5
+- [x] 52-05-PLAN.md — Wave 5 · T7 oráculo NautilusTrader (timebox D-13), ADR-028 com matriz citada, cobertura ≥ 90% e portões de fronteira
