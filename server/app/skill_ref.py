@@ -253,6 +253,8 @@ TIMING = {
         # Pregão aberto, primeira barra de 15m do dia ainda não fechou: a última
         # evidência é do pregão anterior e não sustenta estado de hoje.
         "aguardando_barra": "Pregão aberto — aguardando a primeira barra de 15m do dia fechar; até lá, sem leitura de gatilho.",
+        # 2026-12-12: barra de hoje, mas com 60 min ou mais (feed parado).
+        "barra_atrasada": "Pregão aberto, mas a última barra de 15m fechada é de {hora} — feed atrasado; sem leitura de gatilho.",
     },
     "educacional": {
         "gatilho": "A condição de estudo foi atingida na vela de {hora} — o nível do plano de estudo foi alcançado.",
@@ -263,6 +265,8 @@ TIMING = {
         "fora_pregao": "Fora do pregão — última barra de 15m às {hora}; a condição volta a ser verificada na abertura.",
         "fora_pregao_sem_hora": "Fora do pregão — a condição volta a ser verificada na abertura.",
         "aguardando_barra": "Pregão aberto — a primeira barra de 15m do dia ainda não fechou; a condição de hoje só pode ser verificada depois disso.",
+        # 2026-12-12: barra de hoje, mas com 60 min ou mais (feed parado).
+        "barra_atrasada": "Pregão aberto, mas a última barra de 15m fechada é de {hora} — o dado está atrasado; a condição não pode ser verificada agora.",
     },
 }
 

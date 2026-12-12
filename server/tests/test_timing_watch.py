@@ -15,7 +15,7 @@ Os três que o supervisor condicionou à aprovação:
 import asyncio
 import os
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -193,8 +193,13 @@ def test_teto_por_usuario_por_dia(conn):
     e = _Espiao()
     # um por vez, em barras distintas, para não cair na agregação
     for i, t in enumerate(universo):
-        hora = "1%d:15" % (i % 10)
-        _rodar(conn, _radar(t), _intra({t: 39.0}, hora=hora), e)
+        # 2026-12-12 (quick 261212-men): o timing agora recusa barra com 60 min
+        # ou mais, então cada iteração roda 15 min depois da sua barra (antes
+        # o relógio ficava fixo em 14:30 e as barras iam de 10:15 a 19:15).
+        hora = "%02d:%02d" % (10 + i // 4, 15 * (i % 4))
+        agora_i = AGORA.replace(hour=10 + i // 4, minute=15 * (i % 4)) + timedelta(minutes=15)
+        asyncio.run(timing_watch.rodar(
+            conn, _radar(t), _intra({t: 39.0}, hora=hora, at=agora_i), e, agora=agora_i))
     total = sum(len(x["tickers"]) for x in e.enviados)
     assert total == timing_watch.MAX_POR_DIA
 
