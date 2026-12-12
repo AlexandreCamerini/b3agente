@@ -10,7 +10,7 @@ barra 11:40, WEGE3 na barra 10:15 da fixture).
 from datetime import date, datetime
 
 from boris_engine import (
-    BRT, Acao, CalendarioB3, Cotacao, EstadoMotor, Lado, Ordem, Sessao, TipoOrdem,
+    BRT, Acao, CalendarioB3, Cotacao, EstadoMotor, Evento, Lado, Ordem, Sessao, TipoOrdem,
 )
 from boris_engine.decidir import decidir
 from tests.engine.apoio_fixtures import candles_do_dia, checar_faixa
@@ -110,3 +110,155 @@ def test_t3_sem_historico_de_tick_nao_marca_atrasada():
     est = EstadoMotor(ordens=(O_VIVT,))
     [d] = decidir(est, {"VIVT3": cotacoes_retomada()["VIVT3"]}, dt(10, 12, 42), CAL)
     assert (d.regra_id, d.execucao.atrasada) == ("R3-PREGAO-CONTINUO", False)
+
+
+# ------------------------------------------------------------ T5 (R6, call descoberta)
+from boris_engine import PosicaoOpcao  # noqa: E402
+
+CALL = PosicaoOpcao(id="CALL-VIVTL364W1", ticker="VIVTL364W1", subjacente="VIVT3",
+                    tipo_opcao="CALL", posicao="VENDIDA", qtd=100, strike=36.40,
+                    vencimento=date(2026, 12, 4))
+# Valores sintéticos (sem fonte real): gatilho 34,50, VIVT3 34,30, call 0,05,
+# ordem sem criada_em. Atomicidade transacional (gravar as duas pernas ou
+# nenhuma) é do store, Fase 3 (D-07): aqui só a DECISÃO composta.
+O_T5 = Ordem(id="T5", tipo=TipoOrdem.STOP_LOSS, lado=Lado.VENDA, ticker="VIVT3", qtd=100,
+             gatilho=34.50, perna_vinculada_id="CALL-VIVTL364W1")
+
+
+def cotacoes_t5(com_call=True):
+    as_of = dt(2, 11, 59)
+    cs = {"VIVT3": cot("VIVT3", 34.30, as_of, abertura=34.80)}
+    if com_call:
+        cs["VIVTL364W1"] = cot("VIVTL364W1", 0.05, as_of)
+    return cs
+
+
+def estado_t5(chaves=frozenset()):
+    return EstadoMotor(ordens=(O_T5,), posicoes_opcao=(CALL,), chaves_executadas=frozenset(chaves))
+
+
+def test_t5_stop_da_acao_gera_duas_pernas_no_mesmo_grupo():
+    ds = decidir(estado_t5(), cotacoes_t5(), dt(2, 12, 0), CAL)
+    assert [d.acao for d in ds] == [Acao.EXECUTAR, Acao.EXECUTAR]
+    acao, perna = ds
+    assert acao.ordem_id == "T5" and acao.regra_id == "R3-PREGAO-CONTINUO"
+    assert (acao.ticker, acao.lado, acao.qtd, acao.execucao.preco_execucao) == (
+        "VIVT3", Lado.VENDA, 100, 34.30)
+    assert perna.ordem_id == "T5#perna:CALL-VIVTL364W1" and perna.regra_id == "R6-PERNA-VINCULADA"
+    assert (perna.ticker, perna.lado, perna.qtd, perna.execucao.preco_execucao) == (
+        "VIVTL364W1", Lado.COMPRA, 100, 0.05)
+    assert perna.execucao.preco_gatilho == 34.50
+    assert acao.grupo is not None and acao.grupo == perna.grupo == acao.chave_idempotencia
+    assert acao.chave_idempotencia != perna.chave_idempotencia
+    # 02/12 12:00 e a call 0,05 são sintéticos: sem candle de referência, sem checar_faixa.
+
+
+def test_t5_call_sem_cotacao_bloqueia_a_acao_nunca_uma_perna_so():
+    ds = decidir(estado_t5(), cotacoes_t5(com_call=False), dt(2, 12, 0), CAL)
+    assert [(d.ordem_id, d.acao, d.regra_id) for d in ds] == [
+        ("T5", Acao.ENFILEIRAR, "R6-PERNA-VINCULADA")]
+    assert "perna_vinculada_sem_cotacao_valida" in ds[0].motivo
+    assert not any(d.acao is Acao.EXECUTAR for d in ds)
+
+
+def test_t5_chave_da_acao_ja_executada_nada_e_sem_perna():
+    [d0, _] = decidir(estado_t5(), cotacoes_t5(), dt(2, 12, 0), CAL)
+    ds = decidir(estado_t5(chaves={d0.chave_idempotencia}), cotacoes_t5(), dt(2, 12, 1), CAL)
+    assert [(d.acao, d.regra_id) for d in ds] == [(Acao.NADA, "R8-IDEMPOTENCIA")]
+
+
+def test_t5_sem_disparo_so_nada_sem_perna():
+    cs = cotacoes_t5()
+    cs["VIVT3"] = cot("VIVT3", 34.90, dt(2, 11, 59), abertura=34.80)
+    ds = decidir(estado_t5(), cs, dt(2, 12, 0), CAL)
+    assert [(d.acao) for d in ds] == [Acao.NADA]
+
+
+def test_t5_posicao_ausente_bloqueia():
+    est = EstadoMotor(ordens=(O_T5,))
+    ds = decidir(est, cotacoes_t5(), dt(2, 12, 0), CAL)
+    assert [(d.acao, d.regra_id, d.motivo) for d in ds] == [
+        (Acao.ENFILEIRAR, "R6-PERNA-VINCULADA", "perna_vinculada_ausente")]
+
+
+# ------------------------------------------------------------ T4 (R7, vencimento)
+
+O_T4 = Ordem(id="T4", tipo=TipoOrdem.VENCIMENTO, lado=Lado.COMPRA, ticker="VIVTL364W1",
+             qtd=100, gatilho=36.40, perna_vinculada_id="CALL-VIVTL364W1")
+# Fechamento oficial de VIVT3 em 04/12 não está na fixture (última barra 16:55,
+# C 34,38) `[a confirmar]`: 34,38 é usado como "fechamento abaixo do strike".
+# 36,90 é sintético (claramente acima do strike, sem depender do empate).
+
+
+def est_t4():
+    return EstadoMotor(ordens=(O_T4,), posicoes_opcao=(CALL,))
+
+
+def fech(preco, as_of=None):
+    return {"VIVT3": cot("VIVT3", preco, as_of or dt(4, 18, 0, 0), sessao=Sessao.FECHADO)}
+
+
+def sem_preco_zero(ds):
+    for d in ds:
+        assert d.execucao is None or d.execucao.preco_execucao != 0.0
+        assert not (d.lado is Lado.COMPRA and d.ticker == "VIVTL364W1")
+
+
+def test_t4_as_10_00_do_incidente_enfileira():
+    ds = decidir(est_t4(), fech(34.38, dt(3, 17, 0)), dt(4, 10, 0), CAL)
+    assert [(d.acao, d.regra_id, d.motivo) for d in ds] == [
+        (Acao.ENFILEIRAR, "R7-VENCIMENTO", "antes_do_fim_do_pregao")]
+    sem_preco_zero(ds)
+
+
+def test_t4_17_59_59_ainda_enfileira():
+    ds = decidir(est_t4(), fech(34.38), dt(4, 17, 59, 59), CAL)
+    assert [(d.acao, d.motivo) for d in ds] == [(Acao.ENFILEIRAR, "antes_do_fim_do_pregao")]
+
+
+def test_t4_18_00_fechamento_abaixo_do_strike_vence_sem_exercicio():
+    ds = decidir(est_t4(), fech(34.38), dt(4, 18, 0, 0), CAL)
+    [d] = ds
+    assert (d.acao, d.regra_id, d.evento) == (Acao.EXECUTAR, "R7-VENCIMENTO",
+                                              Evento.VENCIMENTO_SEM_EXERCICIO)
+    assert d.execucao is None and d.chave_idempotencia
+    sem_preco_zero(ds)
+
+
+def test_t4_fechamento_acima_do_strike_atribuicao_ao_strike():
+    [d] = decidir(est_t4(), fech(36.90), dt(4, 18, 0, 0), CAL)
+    assert (d.acao, d.evento) == (Acao.EXECUTAR, Evento.ATRIBUICAO)
+    assert (d.ticker, d.lado, d.qtd) == ("VIVT3", Lado.VENDA, 100)
+    assert d.execucao.preco_execucao == 36.40 and d.execucao.regra_id == "R7-VENCIMENTO"
+    sem_preco_zero([d])
+
+
+def test_t4_empate_e_sem_exercicio_regra_estrita():
+    """OC 055/2026-VNC Anexo 3 nota 1: call exercida só se referência > strike.
+    Diverge do "≥" do prompt: pendência do juiz da Fase 3 (ADR-028)."""
+    [d] = decidir(est_t4(), fech(36.40), dt(4, 18, 0, 0), CAL)
+    assert d.evento is Evento.VENCIMENTO_SEM_EXERCICIO
+
+
+def test_t4_cotacao_das_16_00_nao_e_fechamento():
+    ds = decidir(est_t4(), fech(34.38, dt(4, 16, 0)), dt(4, 18, 0, 0), CAL)
+    assert [(d.acao, d.motivo) for d in ds] == [(Acao.ENFILEIRAR, "sem_fechamento_do_dia")]
+
+
+def test_t4_processado_dias_depois_gera_a_mesma_decisao_e_chave():
+    [a] = decidir(est_t4(), fech(34.38), dt(4, 18, 0, 0), CAL)
+    [b] = decidir(est_t4(), fech(34.38), dt(7, 10, 0), CAL)
+    assert a == b
+
+
+def test_t4_reprocessar_com_chave_gravada_vira_nada():
+    [a] = decidir(est_t4(), fech(34.38), dt(4, 18, 0, 0), CAL)
+    [b] = decidir(EstadoMotor(ordens=(O_T4,), posicoes_opcao=(CALL,),
+                              chaves_executadas=frozenset({a.chave_idempotencia})),
+                  fech(34.38), dt(4, 18, 5), CAL)
+    assert (b.acao, b.regra_id) == (Acao.NADA, "R8-IDEMPOTENCIA")
+
+
+def test_t4_antes_do_dia_do_vencimento_nada():
+    [d] = decidir(est_t4(), fech(34.38), dt(3, 12, 0), CAL)
+    assert (d.acao, d.motivo) == (Acao.NADA, "antes_do_vencimento")

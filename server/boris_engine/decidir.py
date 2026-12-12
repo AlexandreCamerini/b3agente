@@ -31,16 +31,17 @@ from collections.abc import Mapping
 from datetime import datetime, time
 
 from .idempotencia import chave_idempotencia
+from .opcoes import avaliar_perna_vinculada, avaliar_vencimento
 from .watchdog import segundos_sem_tick
 from .regras import (
     ResultadoRegra, avaliar_continuo, avaliar_frescor, avaliar_gap_abertura,
 )
 from .tipos import (
-    BRT, R1_FRESCOR, R2_GAP, R3_CONTINUO, R5_ATRASO, R7_VENCIMENTO, R8_IDEMPOTENCIA,
+    BRT, R1_FRESCOR, R2_GAP, R3_CONTINUO, R5_ATRASO, R6_PERNA, R7_VENCIMENTO, R8_IDEMPOTENCIA,
     VERSAO_MOTOR, Acao, Calendario, Cotacao, Decisao, EstadoMotor, Execucao,
     Sessao, TipoOrdem,
 )
-from .tipos import Candle5m, Lado, Ordem
+from .tipos import Candle5m, Evento, Lado, Ordem, PosicaoOpcao
 
 # Regras que produzem EXECUTAR: a ordem executa UMA vez por pregão, qualquer
 # que seja a regra (R2 às 10:12 não pode virar R3 às 10:16). O dedupe vem
@@ -70,6 +71,57 @@ def _hora_gatilho_pelos_candles(o: Ordem, candles: tuple[Candle5m, ...] | None,
     return None, "gatilho_nao_encontrado_nos_candles"
 
 
+def _decidir_vencimento(o: Ordem, estado: EstadoMotor, cotacoes: Mapping[str, Cotacao],
+                        agora: datetime, calendario: Calendario,
+                        corte: time) -> list[Decisao]:
+    """R7: lê o SUBJACENTE da posição (não a opção) e roda com o pregão
+    fechado. A chave usa a data do VENCIMENTO, para reprocessar em dia
+    posterior sem duplicar."""
+    pos = next((p for p in estado.posicoes_opcao if p.id == o.perna_vinculada_id), None)
+    if pos is not None:
+        ja = chave_idempotencia(o.id, pos.vencimento, R7_VENCIMENTO)
+        if ja in estado.chaves_executadas:
+            return [Decisao(o.id, Acao.NADA, R8_IDEMPOTENCIA, "ja_executada",
+                            chave_idempotencia=ja)]
+    cot = cotacoes.get(pos.subjacente) if pos is not None else None
+    v = avaliar_vencimento(o, pos, cot, agora, calendario, corte=corte)
+    if v.acao is not Acao.EXECUTAR:
+        return [Decisao(o.id, v.acao, R7_VENCIMENTO, v.motivo)]
+    chave = chave_idempotencia(o.id, pos.vencimento, R7_VENCIMENTO)
+    if v.evento is Evento.VENCIMENTO_SEM_EXERCICIO:
+        return [Decisao(o.id, Acao.EXECUTAR, R7_VENCIMENTO, v.motivo,
+                        chave_idempotencia=chave, evento=v.evento)]
+    # ATRIBUICAO: sem efeito até o juiz da Fase 3. Call vendida entrega a ação
+    # (VENDA ao strike); put vendida recebe a ação (COMPRA ao strike).
+    lado = Lado.VENDA if pos.tipo_opcao == "CALL" else Lado.COMPRA
+    ex = Execucao(
+        ordem_id=o.id, preco_gatilho=pos.strike, hora_gatilho=None,
+        preco_execucao=round(pos.strike, 2), hora_execucao=agora,
+        cotacao_as_of=cot.as_of, fonte=cot.fonte, regra_id=R7_VENCIMENTO,
+        versao_motor=VERSAO_MOTOR, atrasada=agora.date() > pos.vencimento,
+        chave_idempotencia=chave, motivo_hora_gatilho="evento_de_vencimento")
+    return [Decisao(o.id, Acao.EXECUTAR, R7_VENCIMENTO, v.motivo,
+                    chave_idempotencia=chave, execucao=ex, evento=v.evento,
+                    ticker=pos.subjacente, lado=lado, qtd=pos.qtd)]
+
+
+def _perna_de_recompra(o: Ordem, pos: PosicaoOpcao, preco: float, grupo: str,
+                       ex_acao: Execucao, cot_call: Cotacao, agora: datetime, dia) -> Decisao:
+    """R6: recompra da call vinculada, no mesmo grupo da venda da ação. Não tem
+    Ordem própria: ordem_id sintético `<ordem>#perna:<posição>`."""
+    oid = f"{o.id}#perna:{pos.id}"
+    chave = chave_idempotencia(oid, dia, R6_PERNA)
+    ex = Execucao(
+        ordem_id=oid, preco_gatilho=o.gatilho, hora_gatilho=ex_acao.hora_gatilho,
+        preco_execucao=preco, hora_execucao=agora, cotacao_as_of=cot_call.as_of,
+        fonte=cot_call.fonte, regra_id=R6_PERNA, versao_motor=VERSAO_MOTOR,
+        atrasada=ex_acao.atrasada, chave_idempotencia=chave,
+        motivo_hora_gatilho=ex_acao.motivo_hora_gatilho)
+    return Decisao(oid, Acao.EXECUTAR, R6_PERNA, "recompra_da_call_vinculada",
+                   chave_idempotencia=chave, execucao=ex, grupo=grupo,
+                   ticker=pos.ticker, lado=Lado.COMPRA, qtd=pos.qtd)
+
+
 def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datetime,
             calendario: Calendario, *, max_idade_s: int = 900,
             limiar_lacuna_s: int = 600,
@@ -92,8 +144,8 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
     saida: list[Decisao] = []
     for o in sorted(estado.ordens, key=lambda x: x.id):
         if o.tipo is TipoOrdem.VENCIMENTO:
-            saida.append(Decisao(o.id, Acao.NADA, R7_VENCIMENTO,
-                                 "vencimento_avaliado_no_plano_04"))
+            saida.extend(_decidir_vencimento(o, estado, cotacoes, agora, calendario,
+                                             corte_vencimento))
             continue
         c = cotacoes.get(o.ticker)
         if c is None:
@@ -139,7 +191,22 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
             cotacao_as_of=c.as_of, fonte=c.fonte, regra_id=regra_id,
             versao_motor=VERSAO_MOTOR, atrasada=atrasada, chave_idempotencia=chave,
             motivo_hora_gatilho=motivo_hg)
+        perna = None
+        if o.perna_vinculada_id is not None:
+            pos = next((p for p in estado.posicoes_opcao if p.id == o.perna_vinculada_id), None)
+            perna = avaliar_perna_vinculada(
+                o, pos, cotacoes.get(pos.ticker) if pos is not None else None,
+                agora, max_idade_s=max_idade_s, inicio_continuo=inicio)
+            if perna.aplica and perna.bloqueio_motivo is not None:
+                # R6 fail-closed: nenhuma perna sai sozinha.
+                saida.append(Decisao(o.id, Acao.ENFILEIRAR, R6_PERNA, perna.bloqueio_motivo))
+                continue
+        com_perna = perna is not None and perna.aplica
         saida.append(Decisao(o.id, Acao.EXECUTAR, regra_id, r.motivo,
                              chave_idempotencia=chave, execucao=ex,
-                             ticker=o.ticker, lado=o.lado, qtd=o.qtd))
+                             ticker=o.ticker, lado=o.lado, qtd=o.qtd,
+                             grupo=chave if com_perna else None))
+        if com_perna:
+            saida.append(_perna_de_recompra(o, pos, perna.preco_recompra, chave, ex,
+                                            cotacoes[pos.ticker], agora, dia))
     return saida

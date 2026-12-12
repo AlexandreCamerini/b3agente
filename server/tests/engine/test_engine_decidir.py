@@ -160,7 +160,11 @@ def test_vencimento_despachado_antes_do_portao_r1():
     v = Ordem(id="V1", tipo=TipoOrdem.VENCIMENTO, lado=Lado.VENDA, ticker="VIVTL364W1",
               qtd=100, gatilho=36.4, perna_vinculada_id="P1")
     [d] = decidir(estado(v), {}, dt(12, 18, 0), CAL)
-    assert (d.acao, d.regra_id, d.motivo) == (Acao.NADA, "R7-VENCIMENTO", "vencimento_avaliado_no_plano_04")
+    # Atualizado no plano 04 (o ramo R7 ganhou corpo; antes devolvia NADA
+    # "vencimento_avaliado_no_plano_04"). A intenção do guardião segue: o
+    # vencimento nunca passa pelo portão R1 da opção. Sem a posição no estado
+    # a R7 rejeita com motivo próprio.
+    assert (d.acao, d.regra_id, d.motivo) == (Acao.REJEITAR, "R7-VENCIMENTO", "posicao_opcao_ausente")
 
 
 def test_toda_decisao_tem_versao_do_motor():

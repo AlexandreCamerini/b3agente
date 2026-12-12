@@ -37,6 +37,9 @@ from .regras import (
 )
 from .idempotencia import chave_idempotencia
 from .decidir import decidir
+from .opcoes import (
+    ResultadoPerna, ResultadoVencimento, avaliar_perna_vinculada, avaliar_vencimento,
+)
 from .watchdog import avaliar_watchdog, segundos_sem_tick, severidade_snapshot
 from .calendario import (
     CalendarioB3,
@@ -56,6 +59,10 @@ __all__ = [
     "validar_ordem_ao_salvar",
     "chave_idempotencia",
     "decidir",
+    "ResultadoPerna",
+    "ResultadoVencimento",
+    "avaliar_perna_vinculada",
+    "avaliar_vencimento",
     "avaliar_watchdog",
     "segundos_sem_tick",
     "severidade_snapshot",
