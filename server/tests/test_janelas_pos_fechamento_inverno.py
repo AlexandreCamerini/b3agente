@@ -98,7 +98,14 @@ def test_dia_na_bolsa_atrasado_a_partir_de_1830_no_inverno():
 def test_status_do_agente_usa_o_helper_da_janela(monkeypatch):
     monkeypatch.setattr(sd, "_agora", lambda: dt(12, 0))
     assert sd.janela() == ("18:05", "18:15")
-    assert "snapshot_diario.janela()" in open(agent.__file__, encoding="utf-8").read()
+    # 2026-12-12 (TESTES-03): era grep no fonte do agent.py — um `"ate": "17:15"`
+    # fixo passava (o `[0]` mantinha o texto). Agora asserção de COMPORTAMENTO.
+    c = db.connect(os.path.join(tempfile.mkdtemp(), "b3.db"))
+    jan = agent.status_snapshot(c, interval_s=60)["jobs"]["janelas"]["snapshotDiario"]
+    assert jan["hhmm"] == "18:05" and jan["ate"] == "18:15"
+    monkeypatch.setattr(sd, "_agora", lambda: dt(12, 0, VERAO))
+    jan = agent.status_snapshot(c, interval_s=60)["jobs"]["janelas"]["snapshotDiario"]
+    assert jan["hhmm"] == "17:05" and jan["ate"] == "17:15"
 
 
 # ------------------------------ vencimento ----------------------------------
