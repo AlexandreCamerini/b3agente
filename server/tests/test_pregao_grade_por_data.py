@@ -124,10 +124,28 @@ def test_apos_fim_call():
 
 
 def test_corte_do_vencimento_segue_1800_nos_dois_regimes():
+    # Revisto 2026-12-12 (decisão do Alex, "passa para 19:00"): o corte deixou de
+    # ser 18:00 fixo e virou fim do call + 60 min (`pregao.corte_vencimento(d)`).
+    # No inverno, 18:00 coincidia com o fim do call e o candle diário do Yahoo
+    # (~15 min de atraso) podia estar parcial. O nome do teste fica como histórico;
+    # verão segue 18:00, inverno passa a 19:00. `CORTE_VENCIMENTO_DIA` = legado (verão).
     assert pregao.CORTE_VENCIMENTO_DIA == (18, 0)
     assert agent.vencimento_liquidavel("2026-12-18", em(2026, 12, 18, 17, 59)) is False
-    assert agent.vencimento_liquidavel("2026-12-18", em(2026, 12, 18, 18, 0)) is True
+    assert agent.vencimento_liquidavel("2026-12-18", em(2026, 12, 18, 18, 0)) is False
+    assert agent.vencimento_liquidavel("2026-12-18", em(2026, 12, 18, 18, 59)) is False
+    assert agent.vencimento_liquidavel("2026-12-18", em(2026, 12, 18, 19, 0)) is True
     assert agent.vencimento_liquidavel("2026-10-16", em(2026, 10, 16, 17, 59)) is False
+    assert agent.vencimento_liquidavel("2026-10-16", em(2026, 10, 16, 18, 0)) is True
+
+
+def test_corte_vencimento_e_fim_do_call_mais_60():
+    """Decisão do Alex 2026-12-12: corte do vencimento no dia = fim do call + 60."""
+    assert pregao.corte_vencimento(date(2026, 12, 18)) == (19, 0)   # inverno (OC 055/2026)
+    assert pregao.corte_vencimento(date(2026, 10, 16)) == (18, 0)   # verão (OC 005/2026)
+    assert pregao.corte_vencimento(date(2027, 7, 16)) >= (19, 0)    # envelope a_confirmar: nunca antes de 19:00
+    # vencimento passado liquida a qualquer hora; futuro nunca
+    assert agent.vencimento_liquidavel("2026-12-18", em(2026, 12, 19, 10, 0)) is True
+    assert agent.vencimento_liquidavel("2026-12-19", em(2026, 12, 18, 23, 0)) is False
     assert agent.vencimento_liquidavel("2026-10-16", em(2026, 10, 16, 18, 0)) is True
 
 

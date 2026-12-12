@@ -46,10 +46,12 @@ FECHAMENTO = (16, 55)   # fim da negociação contínua (o call de fechamento n�
 AFTER_INICIO = (17, 30)
 AFTER_FIM = (18, 0)
 
-# Corte do vencimento de opção no PRÓPRIO dia (decisão do Alex, DECISIONS.md
-# 2026-12-12): fixo em 18:00 nos dois regimes, NÃO deriva da grade. No inverno
-# coincide com o fim do call de fechamento.
+# Corte do vencimento de opção no PRÓPRIO dia. LEGADO (valor de verão): a regra
+# vigente é `corte_vencimento(d)` = fim do call + 60 min (decisão do Alex,
+# DECISIONS.md 2026-12-12, "passa para 19:00"). Antes era 18:00 fixo, que no
+# inverno coincidia com o fim do call e podia ler o candle diário ainda parcial.
 CORTE_VENCIMENTO_DIA = (18, 0)
+CORTE_VENCIMENTO_DESLOC_MIN = 60
 
 
 class Grade(NamedTuple):
@@ -221,6 +223,13 @@ def apos_fim_call(d: date, minutos: int) -> tuple:
     h, m = grade(d).fim_call
     t = h * 60 + m + minutos
     return (t // 60, t % 60)
+
+
+def corte_vencimento(d: date) -> tuple:
+    """(h, m) a partir do qual a opção que vence em `d` liquida NO PRÓPRIO dia:
+    fim do call + 60 min — 18:00 no verão americano, 19:00 no inverno, 19:00 no
+    envelope `a_confirmar` (decisão do Alex 2026-12-12)."""
+    return apos_fim_call(d, CORTE_VENCIMENTO_DESLOC_MIN)
 
 
 def feriados(ano: int) -> set:

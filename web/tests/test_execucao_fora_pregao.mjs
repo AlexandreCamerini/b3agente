@@ -208,7 +208,11 @@ for (const [iso, rotulo, liquida] of [
   // Revisão adversarial (2026-12-11): 17:00 deixou de liquidar (candle em formação); corte 18:00 (AFTER_FIM).
   ["2026-10-16T20:00:00Z", "sexta 17:00 BRT", false],
   ["2026-10-16T20:59:00Z", "sexta 17:59 BRT", false],
-  ["2026-10-16T21:00:00Z", "sexta 18:00 BRT", true],
+  // 2026-12-12 (decisão do Alex, "passa para 19:00"): o deviceStore fixa 19:00 (o mais tardio dos
+  // dois regimes; o servidor usa fim do call + 60). 18:00 deixou de liquidar (era `true`).
+  ["2026-10-16T21:00:00Z", "sexta 18:00 BRT", false],
+  ["2026-10-16T21:59:00Z", "sexta 18:59 BRT", false],
+  ["2026-10-16T22:00:00Z", "sexta 19:00 BRT", true],
 ]) {
   fixarRelogio(iso);
   try {

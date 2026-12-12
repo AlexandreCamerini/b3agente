@@ -719,9 +719,9 @@ def vencimento_liquidavel(expiration: str, agora) -> bool:
     pregão — antes disso o contrato ainda negocia e o único spot disponível é o
     da véspera. Vencimento futuro: não.
 
-    Revisão adversarial (2026-12-11): o corte do próprio dia é `pregao.CORTE_VENCIMENTO_DIA`
-    (18:00 fixo nos dois regimes, decisão do Alex 2026-12-12; no inverno coincide
-    com o fim do call), NÃO o fim do contínuo do dia. O ciclo roda fora do pregão (`/api/cycle`,
+    Revisão adversarial (2026-12-11): o corte do próprio dia é `pregao.corte_vencimento(d)`
+    = fim do call + 60 min (18:00 no verão, 19:00 no inverno; decisão do Alex
+    2026-12-12, que trocou o 18:00 fixo), NÃO o fim do contínuo do dia. O ciclo roda fora do pregão (`/api/cycle`,
     run-now, laço com `B3_AFTER_MARKET`) e o candle diário do dia do vencimento é
     "vela em formação" até o after-market acabar: às 16:56 o close ainda é
     parcial e a liquidação é irreversível. Depois das 18:00 o candle é o final.
@@ -733,7 +733,7 @@ def vencimento_liquidavel(expiration: str, agora) -> bool:
     if exp < hoje:
         return True
     if exp == hoje:
-        return (agora.hour, agora.minute) >= _pregao.CORTE_VENCIMENTO_DIA
+        return (agora.hour, agora.minute) >= _pregao.corte_vencimento(agora.date())
     return False
 
 
@@ -805,7 +805,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
         #
         # 261211-psj (2026-12-11, R7): o corte deixou de ser "antes da ABERTURA do dia
         # do vencimento" e passou a ser `vencimento_liquidavel` — no próprio dia só
-        # depois do fim do pregão do dia (corte fixo 18:00, `CORTE_VENCIMENTO_DIA`; no inverno coincide com o fim do call). Às 10:00 o spot disponível era o da véspera
+        # depois do fim do pregão do dia (corte = fim do call + 60, `pregao.corte_vencimento`: 18:00 verão, 19:00 inverno). Às 10:00 o spot disponível era o da véspera
         # e o sistema registrou "COMPRA a R$ 0,00". Segue ANTES do provedor.
         opts = [p for p in opts
                 if p.get("expiration") and vencimento_liquidavel(str(p["expiration"]), _agora)]

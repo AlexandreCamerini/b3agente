@@ -38,11 +38,14 @@ import { execucaoForaPregaoTxt, marcosPlanoTxt } from "./copy.js";
 import { hojeBRT, horaMinutoBRT } from "./evolucaoPosicao.js";
 import { reconciliarOperador } from "./reconciliarOperador.js";   // 261209-psh (M1/M3)
 
-// 261211-psj (2026-12-11): espelho de pregao.AFTER_FIM (server/app/pregao.py), o fim do after-market.
+// 261211-psj (2026-12-11): corte do vencimento no próprio dia (espelho de agent.vencimento_liquidavel).
 // No dia do vencimento a opção só liquida a partir daqui (ver `avaliarOpcoesLocal`). Revisão
-// adversarial: era 16:55 (FECHAMENTO), mas o candle diário do dia segue em formação até o after-market
-// acabar e a liquidação é irreversível.
-const FECHAMENTO_PREGAO = "18:00";
+// adversarial: era 16:55 (FECHAMENTO), mas o candle diário do dia segue em formação e a liquidação é
+// irreversível. 2026-12-12 (decisão do Alex, "passa para 19:00"): o servidor usa fim do call + 60
+// (`pregao.corte_vencimento`: 18:00 no verão, 19:00 no inverno). O deviceStore não conhece a grade
+// da B3 por data, então fixa o valor mais tardio dos dois regimes (19:00) — nunca liquida antes do
+// servidor; no verão espera 1h a mais. Só roda sem sessão (login é obrigatório).
+const FECHAMENTO_PREGAO = "19:00";
 
 // Normaliza a entrada do usuario igual ao servidor: sem espacos, MAIUSCULAS,
 // sem sufixo .SA, mantendo so A-Z0-9. Ex.: "petr4 " -> "PETR4".
@@ -2319,7 +2322,7 @@ function deviceStore() {
       // 10:00 BRT (antes disso o spot disponível é o da véspera); nunca stop/alvo de opção.
       const hoje = hojeBRT();
       // 261211-psj (2026-12-11, R7 — espelho de agent.vencimento_liquidavel): no próprio dia
-      // do vencimento só liquida a partir do FECHAMENTO (16:55 BRT), não mais das 10:00 — às
+      // do vencimento só liquida a partir de FECHAMENTO_PREGAO (19:00 BRT), não mais das 10:00 — às
       // 10:00 o spot era o da véspera e o servidor registrou "COMPRA a R$ 0,00". O preço do
       // intrínseco é o fechamento DIÁRIO do ativo-objeto na data do vencimento (technicals),
       // não o `underlyingPrice` da cadeia; sem o candle NÃO liquida (fail-closed).

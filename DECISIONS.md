@@ -40,3 +40,13 @@
 - Premissa dos deslocamentos (o Alex pode trocar). Cada janela mantém, em relação ao FIM DO CALL do dia, o deslocamento que tinha no verão: snapshot início +5 (18:05 no inverno) e fim +15 (18:15), piso do override −5; "Seu dia na bolsa" padrão +20 (18:20), INICIO_MIN +10 (18:10), `ESPERA_SNAPSHOT` +40 (18:40), `EOD_FINAL` +10 (18:10), `atrasado` +30 (18:30); orçamento da brapi até +15 (18:15, inclusivo). `ESPERA_SNAPSHOT` e `EOD_FINAL` não estavam no BRIEF e entraram: com 17:10 fixo uma barra buscada às 17:15 seria tratada como final com o mercado aberto; com 17:40 fixo a espera expira antes do snapshot de inverno existir. Não mudam: corte do push às 20h, `frescor.py`. Overrides por env (`B3_SNAPSHOT_DIARIO_HHMM`, `B3_DIA_NA_BOLSA_HHMM`) seguem absolutos, validados contra a faixa do dia; um override de verão passa a ser ignorado no inverno.
 - Projeção mensal da brapi no pior caso: `JANELA_PREGAO_S` = maior janela entre as grades = 10:00–17:55 = 28500 s (era 24900). Intervalo mínimo seguro para 65 ativos: 2895 s.
 - O corte do vencimento no próprio dia segue em 18:00 fixo nos dois regimes (entrada anterior); agora nomeado `pregao.CORTE_VENCIMENTO_DIA`, não deriva da grade. No inverno 18:00 é exatamente o fim do call, sem a folga de 1h que havia no verão (risco registrado no SUMMARY da quick; opção: fim do call + 60).
+
+## 2026-12-12 — Corte do vencimento no dia: fim do call + 60 (19:00 no inverno)
+
+Decisão do Alex ("passa para 19:00"), revendo a decisão de hoje cedo, que fixava o corte em 18:00. Esse valor foi escolhido como fim do after-market. Com a grade de inverno da B3 (OC 055/2026-VNC, vigente desde 03/11/2026), porém, 18:00 é exatamente o fim do call de fechamento. Com o atraso de cerca de 15 min do Yahoo, o candle diário do dia do vencimento ainda pode estar parcial, e a liquidação é irreversível.
+
+- Servidor: `pregao.corte_vencimento(d)` = fim do call + 60 min. Dá 18:00 no verão americano (inalterado), 19:00 no inverno e 19:00 no envelope `a_confirmar`. `agent.vencimento_liquidavel` usa essa função. `CORTE_VENCIMENTO_DIA` fica só como legado, com o valor de verão.
+- `deviceStore` (espelho, só sem sessão): fixa 19:00, porque não conhece a grade por data. Usa o valor mais tardio dos dois regimes, então nunca liquida antes do servidor; no verão, espera 1h a mais.
+- Vencimento passado continua liquidando a qualquer hora, pelo fechamento do candle diário da data do vencimento.
+- Próximo vencimento afetado: sexta, 18/12/2026.
+- Guardiões atualizados com nota: `test_pregao_grade_por_data.py::test_corte_do_vencimento_segue_1800_nos_dois_regimes` e `web/tests/test_execucao_fora_pregao.mjs` C7.
