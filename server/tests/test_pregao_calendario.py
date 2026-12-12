@@ -54,6 +54,9 @@ def test_agent_delega_para_pregao():
     consomem — se parar de delegar, a correção vaza por eles."""
     assert agent.in_market_hours(em(2026, 8, 17, 16, 54)) is True
     assert agent.in_market_hours(em(2026, 8, 17, 17, 45)) is False
+    # 2026-12-12 (TESTES-04): inverno americano — contínuo até 17:55.
+    assert agent.in_market_hours(em(2026, 12, 14, 17, 30)) is True
+    assert agent.in_market_hours(em(2026, 12, 14, 17, 55)) is False
 
 
 # ------------------------------ fim de semana -------------------------------
