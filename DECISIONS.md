@@ -50,3 +50,18 @@ Decisão do Alex ("passa para 19:00"), revendo a decisão de hoje cedo, que fixa
 - Vencimento passado continua liquidando a qualquer hora, pelo fechamento do candle diário da data do vencimento.
 - Próximo vencimento afetado: sexta, 18/12/2026.
 - Guardiões atualizados com nota: `test_pregao_grade_por_data.py::test_corte_do_vencimento_segue_1800_nos_dois_regimes` e `web/tests/test_execucao_fora_pregao.mjs` C7.
+
+## 2026-12-12 — Motor de Decisão: decisões do dono antes da Fase 2
+
+Respostas do Alex às pendências da Fase 52 ("todas as recomendações aceitas menos a 8"). Estas decisões substituem as provisórias de 2026-12-11 onde as duas tratam do mesmo ponto; o texto daquela entrada fica como registro histórico.
+
+1. **A9, salvar stop/alvo sem cotação válida:** o motor não recusa mais com 409. Ele valida só a geometria (stop < alvo, valor > 0) e grava com a marca "não validado contra cotação". No primeiro ciclo com cotação válida, revalida: se o stop já estiver do lado errado, avisa e NÃO executa. Isso preserva o guardrail "stop/alvo nunca são vetados".
+2. **Watchdog:** limiar único de 750 s (igual a `saude_laco` em produção). O 600 s do motor sai.
+3. **T4, opção no strike exato:** exercício só com referência estritamente acima do strike (call) ou abaixo (put), como diz o OC 055/2026-VNC, Anexo 3, nota 1. O "≥" do prompt de origem fica descartado. O ADR-028 §4.4 deixa de ser pendência.
+4. **Q2, idade máxima da cotação:** fica em 900 s (`B3_MOTOR_MAX_IDADE_COTACAO_S`). A Fase 2 registra a idade real e a fonte de cada cotação usada; o valor é revisto com dados de um ou dois pregões.
+5. **Q1, executor × `serverEnabled`:** confirmada a provisória. Stop/alvo roda no servidor para toda conta em Modo Operador com marcos, com ou sem `serverEnabled`; esse flag controla só a entrada automática.
+6. **Fonte única do calendário:** `server/app/pregao.py` é a fonte de runtime. O motor recebe o calendário injetado (parâmetro `calendario` de `decidir`). `boris_engine/calendario.py` fica como implementação de referência dos testes, com guardião que compara a grade completa contra `app.pregao` dentro da janela de vigências cadastradas.
+7. **Regras B3 `[a confirmar]`:** pesquisar agora o valor mínimo de R$ 0,01 do exercício automático (material de 2021) e a grade de verão de 2027. Estilo de exercício por série, túnel e opções semanais ficam para a Fase 3, com a regra conservadora até lá.
+8. **`deviceStore.cycle` (ciclo local do iPhone):** fica como está. Não é removido na Fase 2; entra num build futuro decidido pelo dono.
+
+Consequência sem pergunta: o padrão `corte_vencimento` de `decidir` passa a seguir a regra de produção, fim do call + 60 min (decisão de 2026-12-12), em vez de 18:00 fixo.
