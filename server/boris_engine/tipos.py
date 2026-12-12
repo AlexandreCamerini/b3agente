@@ -18,7 +18,7 @@ from enum import Enum
 from typing import Protocol
 
 # Sobe a cada mudança de regra; todo Decisao/Execucao carrega o valor.
-VERSAO_MOTOR: str = "1.0.0"
+VERSAO_MOTOR: str = "1.1.0"
 
 # Offset fixo, igual a app.pregao.BRT: o Brasil não tem horário de verão desde
 # 2019 e o Railway pode não ter tzdata — evita zoneinfo.

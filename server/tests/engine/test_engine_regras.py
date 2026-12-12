@@ -69,8 +69,21 @@ def test_r1_limiar_e_parametro():
     assert avaliar_frescor(cot(), DIA + timedelta(seconds=60), max_idade_s=60) == (True, None)
 
 
-def test_r1_carimbo_no_futuro_conta_idade_zero():
+def test_r1_carimbo_no_futuro_alem_da_tolerancia_e_recusado():
+    # NOTA (revisão A8): este guardião antes travava "futuro conta idade 0"
+    # (espelho de app.frescor). Revertido de propósito: erro de fuso deslocava
+    # o carimbo 3 h e deixava cotação velha passar. Tolerância de 60 s.
     assert avaliar_frescor(cot(as_of=DIA + timedelta(seconds=1)), DIA) == (True, None)
+    assert avaliar_frescor(cot(as_of=DIA + timedelta(seconds=60)), DIA) == (True, None)
+    assert avaliar_frescor(cot(as_of=DIA + timedelta(seconds=61)), DIA) == (
+        False, "cotacao_no_futuro")
+
+
+def test_r1_a8_utc_rotulado_como_brt_nao_passa_como_fresca():
+    # as_of 13:00 BRT na verdade 10:00 BRT mal rotulada; relógio 10:20.
+    agora = DIA.replace(hour=10, minute=20)
+    c = cot(as_of=agora.replace(hour=13, minute=0))
+    assert avaliar_frescor(c, agora) == (False, "cotacao_no_futuro")
 
 
 def test_r1_agora_ingenuo_levanta():

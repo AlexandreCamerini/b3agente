@@ -47,15 +47,20 @@ def _preco_valido(p) -> bool:
 # ------------------------------------------------------------------ R1
 
 def avaliar_frescor(cotacao: Cotacao, agora: datetime, max_idade_s: int = 900, *,
-                    inicio_continuo: datetime | None = None) -> tuple[bool, str | None]:
+                    inicio_continuo: datetime | None = None,
+                    tolerancia_futuro_s: int = 60) -> tuple[bool, str | None]:
     """R1-FRESCOR (LEAN 1b, Nautilus 1a): fail-closed. Devolve (ok, motivo).
 
     Ordem de checagem (o 1º defeito vence): sessao_nao_continua,
     sem_negocio_no_dia, carimbo_sem_fuso, preco_invalido,
     fora_do_pregao_corrente (outro dia BRT, ou anterior ao início do contínuo
-    quando informado — leilão de pré-abertura não é negócio), cotacao_atrasada.
+    quando informado — leilão de pré-abertura não é negócio), cotacao_no_futuro,
+    cotacao_atrasada.
     Incidente RENT3 11/12 10:05:47: cotação de 10/12 17:00 (27,16) seria
-    barrada aqui. Carimbo no futuro conta idade 0 (igual a app.frescor).
+    barrada aqui. Carimbo além de `agora + tolerancia_futuro_s` (60 s) é
+    recusado (revisão A8): erro de fuso (UTC rotulado BRT) desloca o carimbo
+    3 h para o futuro e deixaria passar cotação velha como fresca. Diverge de
+    `app.frescor`, que conta idade 0 (decisão do motor: fail-closed).
     """
     if agora.tzinfo is None:
         raise ValueError("agora deve ter fuso")
@@ -72,7 +77,9 @@ def avaliar_frescor(cotacao: Cotacao, agora: datetime, max_idade_s: int = 900, *
         return False, "fora_do_pregao_corrente"
     if inicio_continuo is not None and as_of < inicio_continuo:
         return False, "fora_do_pregao_corrente"
-    idade = max(0.0, (agora - as_of).total_seconds())
+    idade = (agora - as_of).total_seconds()
+    if idade < -tolerancia_futuro_s:
+        return False, "cotacao_no_futuro"
     if idade > max_idade_s:
         return False, "cotacao_atrasada"
     return True, None

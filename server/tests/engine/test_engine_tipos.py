@@ -34,7 +34,7 @@ def _nomes(enum):
 
 
 def test_importa_do_pacote():
-    assert VERSAO_MOTOR == "1.0.0"
+    assert VERSAO_MOTOR == "1.1.0"
     assert boris_engine.BRT.utcoffset(None) == timedelta(hours=-3)
 
 
