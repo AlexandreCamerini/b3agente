@@ -109,9 +109,10 @@ def test_status_do_agente_usa_o_helper_da_janela(monkeypatch):
 
 
 # ------------------------------ vencimento ----------------------------------
-def test_vencimento_no_proprio_dia_segue_1800():
-    assert agent.vencimento_liquidavel("2026-12-18", dt(18, 0, "2026-12-18")) is True
-    assert agent.vencimento_liquidavel("2026-12-18", dt(17, 59, "2026-12-18")) is False
+# 2026-12-12 (TESTES-06): o guardião do corte 18:00 do vencimento mora em
+# test_pregao_grade_por_data.py::test_corte_do_vencimento_segue_1800_nos_dois_regimes
+# (este arquivo tinha uma cópia, removida por ser duplicata criada na mesma quick).
+
 # ------------------------------ brapi_budget --------------------------------
 @pytest.mark.parametrize("dia,h,m,esperado", [
     (INVERNO, 18, 15, True), (INVERNO, 18, 16, False), (INVERNO, 17, 30, True),

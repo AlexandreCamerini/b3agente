@@ -174,7 +174,7 @@ def test_projecao_e_pura_e_deterministica():
     assert p["cabeNaCota"] is False
     assert p["percentualDaCota"] == round(131235 / 15000 * 100, 1)
     # intervalo mínimo seguro: refresh_max = (15000−1560)/(65×21) ≈ 9,84/pregão
-    # → 24900/9,84 ≈ 2530s (+1). Caiu junto com a janela (era ~2652 com 26100s).
+    # → (HISTÓRICO, antes de 2026-12-12) 24900/9,84 ≈ 2530s (+1); era ~2652 com 26100s.
     # 2026-12-12: com a janela de inverno (28500 s) o mínimo seguro sobe para 2895.
     assert p["intervaloMinimoSeguro"] == 2895
     # e o mínimo seguro de fato cabe
