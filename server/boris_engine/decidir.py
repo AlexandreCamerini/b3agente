@@ -52,6 +52,14 @@ from .tipos import Candle5m, Evento, Lado, Ordem, PosicaoOpcao
 # antes de R2/R3 para uma ordem já executada não ser reavaliada.
 _REGRAS_EXECUTAVEIS = (R2_GAP, R3_CONTINUO, R5_ATRASO)
 
+# A13: ordens de saída sobre a mesma posição (mesmo ticker e lado) são
+# mutuamente exclusivas por pregão (OCO). PREMISSA (a Fase 2 confirma): o
+# estado não traz a quantidade da posição, então duas saídas do mesmo ticker e
+# lado são tratadas como a MESMA posição; saída parcial legítima em lotes
+# separados exige o modelo da Fase 2 e fica fora desta regra.
+_TIPOS_SAIDA = (TipoOrdem.STOP_LOSS, TipoOrdem.STOP_GAIN, TipoOrdem.TRAILING, TipoOrdem.ALVO)
+_MOTIVO_OCO = "saida_concorrente_na_mesma_posicao"
+
 
 def _abertura_do_candle(candles: tuple[Candle5m, ...] | None, dia) -> float | None:
     """A1: abertura do 1º candle 5m do pregão `dia` (prova da abertura do dia)."""
@@ -157,6 +165,7 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
                 and lacuna > limiar_lacuna_s)
 
     saida: list[Decisao] = []
+    reservadas: set[tuple[str, Lado]] = set()
     for o in sorted(estado.ordens, key=lambda x: x.id):
         if o.tipo is TipoOrdem.VENCIMENTO:
             saida.extend(_decidir_vencimento(o, estado, cotacoes, agora, calendario,
@@ -171,6 +180,17 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
                                  chave_idempotencia=ja))
             continue
 
+        if o.tipo in _TIPOS_SAIDA:
+            # A13: irmã (mesmo ticker e lado) já executada hoje -> esta não sai.
+            irma = next((k for x in estado.ordens
+                         if x.id != o.id and x.tipo in _TIPOS_SAIDA
+                         and x.ticker == o.ticker and x.lado == o.lado
+                         for k in (chave_idempotencia(x.id, dia, rid)
+                                   for rid in _REGRAS_EXECUTAVEIS)
+                         if k in estado.chaves_executadas), None)
+            if irma is not None:
+                saida.append(Decisao(o.id, Acao.NADA, R8_IDEMPOTENCIA, _MOTIVO_OCO))
+                continue
         c = cotacoes.get(o.ticker)
         if c is None:
             saida.append(Decisao(o.id, Acao.ENFILEIRAR, R1_FRESCOR, "sem_cotacao"))
@@ -267,6 +287,12 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
             # R6 fail-closed: nenhuma perna sai sozinha.
             saida.append(Decisao(o.id, Acao.ENFILEIRAR, R6_PERNA, bloqueio))
             continue
+        if (o.ticker, o.lado) in reservadas:
+            # A13: outra saída da mesma posição já executa neste tick (a de
+            # menor id); esta vira NADA em vez de vender a posição de novo.
+            saida.append(Decisao(o.id, Acao.NADA, R8_IDEMPOTENCIA, _MOTIVO_OCO))
+            continue
+        reservadas.add((o.ticker, o.lado))
         saida.append(Decisao(o.id, Acao.EXECUTAR, regra_id, r.motivo,
                              chave_idempotencia=chave, execucao=ex,
                              ticker=o.ticker, lado=o.lado, qtd=o.qtd,

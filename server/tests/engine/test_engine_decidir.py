@@ -265,3 +265,29 @@ def test_a1_abertura_confere_com_o_primeiro_candle_5m_do_dia():
     est = EstadoMotor(ordens=(o,), candles5m=cand)
     [d] = decidir(est, {"RENT3": c}, dt(11, 10, 12), CAL)
     assert d.motivo == "abertura_inconsistente"
+
+
+def test_a13_stop_e_trailing_da_mesma_posicao_geram_uma_execucao_so():
+    """RENT3 posição 500, STOP_LOSS 28,00 e TRAILING 28,50, último 27,80: antes
+    saíam duas vendas de 500 (1.000 de uma posição de 500)."""
+    a = ordem("A-STOP", TipoOrdem.STOP_LOSS, gatilho=28.0, criada_em=dt(11, 10, 3))
+    b = ordem("B-TRAIL", TipoOrdem.TRAILING, gatilho=28.5, criada_em=dt(11, 10, 3))
+    cots = {"RENT3": cot(27.80, dt(11, 10, 11))}
+    ds = decidir(estado(b, a), cots, dt(11, 10, 12), CAL)
+    assert [(d.ordem_id, d.acao) for d in ds] == [
+        ("A-STOP", Acao.EXECUTAR), ("B-TRAIL", Acao.NADA)]
+    assert ds[1].motivo == "saida_concorrente_na_mesma_posicao" and ds[1].execucao is None
+    # tick seguinte, com a chave da executada gravada: nenhuma das duas sai
+    ds2 = decidir(estado(b, a, chaves={ds[0].chave_idempotencia}), cots, dt(11, 10, 14), CAL)
+    assert [d.acao for d in ds2] == [Acao.NADA, Acao.NADA]
+    assert [d.regra_id for d in ds2] == ["R8-IDEMPOTENCIA"] * 2
+
+
+def test_a13_ordens_de_tickers_ou_lados_diferentes_nao_se_excluem():
+    a = ordem("A", criada_em=dt(11, 10, 3))
+    b = ordem("B", ticker="VIVT3", gatilho=34.5, criada_em=dt(11, 10, 3))
+    c = ordem("C", lado=Lado.COMPRA, tipo=TipoOrdem.STOP_LOSS, gatilho=27.5, criada_em=dt(11, 10, 3))
+    cots = {"RENT3": cot(27.80, dt(11, 10, 11)),
+            "VIVT3": cot(34.0, dt(11, 10, 11), ticker="VIVT3")}
+    ds = decidir(estado(a, b, c), cots, dt(11, 10, 12), CAL)
+    assert [d.acao for d in ds] == [Acao.EXECUTAR, Acao.EXECUTAR, Acao.EXECUTAR]
