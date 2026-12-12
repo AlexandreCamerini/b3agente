@@ -4,7 +4,11 @@ Roda nas duas venvs (não depende do Nautilus). Cada barra vira 4 ticks
 O -> H -> L -> C; o motor para na primeira EXECUTAR. A comparação contra o
 NautilusTrader está em test_engine_t7_oraculo.py (importorskip).
 """
-from tests.engine.apoio_replay import TICKERS, cenarios, replay_motor, replay_motor_detalhe
+from datetime import date
+
+from tests.engine.apoio_replay import (
+    TICKERS, Cenario, _por_dia, cenarios, replay_motor, replay_motor_detalhe,
+)
 
 R2 = "R2-GAP-ABERTURA"
 
@@ -43,3 +47,17 @@ def test_toque_nunca_executa_acima_do_gatilho():
         disparados += 1
         assert r[1] <= c.gatilho
     assert disparados >= 1, "anti-vácuo: nenhum toque disparou"
+
+
+def test_t1_literal_rent3_11_12_abre_a_27_89_e_executa_a_27_89():
+    """Revisão T-02: o teste de gap acima compara o motor com o próprio campo
+    que recebeu (circular). Aqui o valor literal do incidente é fixo: RENT3
+    11/12 abre a 27,89 (candle 10:10 da fixture) e o stop 28,00, armado na
+    véspera, executa a 27,89 na barra 0 pela R2, nunca a 27,16 (fechamento
+    da véspera). Roda sem o Nautilus."""
+    dias = _por_dia("RENT3")
+    ant, dia = dias[date(2026, 12, 10)], dias[date(2026, 12, 11)]
+    assert dia[0].abertura == 27.89  # a barra 17:00 de 27,16 tem volume 0 e é filtrada
+    c = Cenario(ticker="RENT3", dia=date(2026, 12, 11), tipo="gap", gatilho=28.00,
+                fechamento_anterior=ant[-1].fechamento, barras_anteriores=ant[-2:], barras=dia)
+    assert replay_motor_detalhe(c) == (0, 27.89, R2)

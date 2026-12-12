@@ -186,7 +186,28 @@ def test_t2_variante_stop_9_70_executa_a_9_68():
     [d] = decidir(estado(ORDEM_T2), {"MGLU3": c}, dt(4, 11, 52), CAL)
     assert (d.acao, d.regra_id) == (Acao.EXECUTAR, "R3-PREGAO-CONTINUO")
     p = d.execucao.preco_execucao
-    assert p == 9.68 and p <= 9.70 and p <= 9.68
+    assert p == 9.68  # último negócio (abaixo do gatilho 9,70)
+    checar_faixa(d.execucao, "MGLU3")  # barra 11:50: 9,68–9,77
+
+
+@pytest.mark.parametrize("ultimo,esperado", [
+    (9.69, 9.69),   # entre a mínima da barra (9,68) e o gatilho: executa no ÚLTIMO
+    (9.68, 9.68),   # na mínima da barra
+    (9.70, 9.70),   # exatamente no gatilho
+    (9.72, None),   # acima do gatilho: não dispara
+])
+def test_t2_a_variante_nunca_acima_de_min_gatilho_ultimo(ultimo, esperado):
+    """Revisão T-01: o caso único 9,68 não distinguia 'executa no último' de
+    'executa no gatilho'. Aqui o preço é sempre min(gatilho, último) e nunca
+    acima do último negócio."""
+    c = cot("MGLU3", ultimo, dt(4, 11, 51), abertura=10.01)
+    [d] = decidir(estado(ORDEM_T2), {"MGLU3": c}, dt(4, 11, 52), CAL)
+    if esperado is None:
+        assert d.acao is Acao.NADA and d.execucao is None
+        return
+    p = d.execucao.preco_execucao
+    assert p == esperado == min(9.70, ultimo)
+    assert p <= ultimo and p <= 9.70
     checar_faixa(d.execucao, "MGLU3")  # barra 11:50: 9,68–9,77
 
 
