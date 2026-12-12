@@ -169,7 +169,12 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
                                  "fora_do_pregao_pelo_calendario"))
             continue
 
-        armada_antes = inicio is not None and (o.criada_em is None or o.criada_em < inicio)
+        # A2: `criada_em` ausente NÃO é "armada antes": sem prova de armação
+        # prévia a ordem conta como criada agora (R3). Contrato Fase 2:
+        # `criada_em` é o carimbo da vigência do GATILHO atual e deve ser
+        # regravado a cada edição de gatilho.
+        armada_antes = (inicio is not None and o.criada_em is not None
+                        and o.criada_em < inicio)
         r: ResultadoRegra | None = avaliar_gap_abertura(o, c) if armada_antes else None
         if r is None:
             r = avaliar_continuo(o, c)

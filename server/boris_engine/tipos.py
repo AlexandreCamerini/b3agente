@@ -106,6 +106,8 @@ class Ordem:
     gatilho: float
     ancora_trailing: float | None = None
     perna_vinculada_id: str | None = None
+    # Vigência do GATILHO atual (regravar a cada edição de gatilho). None =
+    # sem prova de armação prévia: conta como criada agora (R3), nunca R2.
     criada_em: datetime | None = None
 
     def __post_init__(self):

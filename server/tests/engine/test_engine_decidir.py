@@ -88,10 +88,22 @@ def test_criada_durante_o_pregao_pula_r2_e_vai_a_r3():
     assert d.execucao.preco_execucao == 27.80
 
 
-def test_criada_em_none_conta_como_armada_antes_da_abertura():
+def test_criada_em_none_conta_como_criada_agora_r3():
+    # NOTA (revisão A2): este guardião antes travava "None = armada antes da
+    # abertura" (R2). Revertido: o default perigoso executava na abertura uma
+    # ordem salva no meio do pregão (incidente 3, MGLU3). Sem prova -> R3.
     [d] = decidir(estado(ordem(criada_em=None)),
                   {"RENT3": cot(27.80, dt(11, 10, 11), abertura=27.89)}, dt(11, 10, 12), CAL)
-    assert d.regra_id == "R2-GAP-ABERTURA"
+    assert d.regra_id == "R3-PREGAO-CONTINUO"
+    assert d.execucao.preco_execucao == 27.80
+
+
+def test_a2_salva_no_meio_do_pregao_nao_executa_na_abertura():
+    """11/12, abertura 27,89, mercado 28,50 às 14:00; stop de venda 28,00
+    salvo sem criada_em: a R4 aceita e o tick de 14:01 NÃO pode executar a 27,89."""
+    [d] = decidir(estado(ordem(criada_em=None)),
+                  {"RENT3": cot(28.50, dt(11, 14, 1), abertura=27.89)}, dt(11, 14, 1, 5), CAL)
+    assert (d.acao, d.regra_id) == (Acao.NADA, "R3-PREGAO-CONTINUO")
 
 
 def test_execucao_traz_todos_os_campos_r2():
