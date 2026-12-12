@@ -23,3 +23,9 @@
   - RENT3 11/12: a 1ª barra é das 10:10, com abertura 27,89.
   - brapi: o payload traz `regularMarketTime`, `regularMarketOpen`, `regularMarketDayHigh` e `regularMarketDayLow`.
   - Yahoo: o `/v7/quote` dá 401 (Unauthorized). O `/v8/chart` meta traz `regularMarketTime` e `currentTradingPeriod`, mas não `regularMarketOpen`.
+
+## 2026-12-12 — Corte do vencimento no dia: 18:00 (AFTER_FIM)
+
+- Decisão do Alex: no dia do vencimento, a opção só é liquidada a partir de `pregao.AFTER_FIM` (18:00 BRT), pelo fechamento do candle diário do ativo-objeto. Isso substitui o `pregao.FECHAMENTO` (16:55) do plano aprovado da quick 261211-psj.
+- Motivo: ciclos manuais (`/api/cycle`, run-now, ciclo imediato) rodam depois das 16:55 com o candle do dia ainda em formação. Liquidar às 16:56 usaria um "fechamento" provisório.
+- Implementado em f5902307 (servidor) e no espelho `deviceStore.cycle` (`web/src/persistence.js`). Adendo correspondente no ADR-005.
