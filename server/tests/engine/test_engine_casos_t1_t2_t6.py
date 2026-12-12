@@ -80,10 +80,18 @@ def test_checador_sem_candle_falha_explicitamente():
         checar_faixa(_exec("R3-PREGAO-CONTINUO", 27.9, dt(11, 10, 5)), "RENT3")
 
 
-def test_checador_r2_usa_o_primeiro_candle_do_dia():
-    checar_faixa(_exec("R2-GAP-ABERTURA", 27.89, dt(11, 10, 40)), "RENT3")
+def test_checador_r2_usa_o_candle_da_hora_de_execucao():
+    # NOTA (revisão A10): antes a R2 era comparada com o 1º candle do dia.
+    # Agora vale o candle da hora de execução: 10:12 -> barra 10:10 [27,78; 28,16].
+    checar_faixa(_exec("R2-GAP-ABERTURA", 27.89, dt(11, 10, 12)), "RENT3")
     with pytest.raises(AssertionError):
-        checar_faixa(_exec("R2-GAP-ABERTURA", 27.16, dt(11, 10, 40)), "RENT3")
+        checar_faixa(_exec("R2-GAP-ABERTURA", 27.16, dt(11, 10, 12)), "RENT3")
+
+
+def test_checador_a10_r2_horas_depois_da_abertura_nao_passa():
+    """RENT3 11/12 14:01: 27,89 está fora do candle 14:00 [27,68; 27,74]."""
+    with pytest.raises(AssertionError, match="fora da faixa"):
+        checar_faixa(_exec("R2-GAP-ABERTURA", 27.89, dt(11, 14, 1)), "RENT3")
 
 
 # ------------------------------------------------------------ T1 (RENT3 11/12)

@@ -16,7 +16,6 @@ from pathlib import Path
 from boris_engine import BRT, Candle5m
 
 PASTA = Path(__file__).parent / "fixtures" / "candles5m"
-R2_GAP = "R2-GAP-ABERTURA"
 
 
 @lru_cache(maxsize=None)
@@ -54,12 +53,14 @@ def primeiro_candle_do_dia(ticker: str, d: date) -> Candle5m | None:
 
 def checar_faixa(execucao, ticker: str) -> None:
     """Prova que o preço de execução é negociável: dentro de [mínima, máxima]
-    do candle da hora de execução (R2: do 1º candle válido do dia = abertura)."""
+    do candle da HORA DE EXECUÇÃO (D-15), para toda regra, inclusive a R2.
+
+    Revisão A10: antes a R2 era comparada com o 1º candle do dia e ignorava
+    `hora_execucao`, o que fazia execução horas depois da abertura passar por
+    "faixa OK". Como a R2 só executa na janela da abertura (A3), o candle da
+    hora de execução é o da própria abertura (T1: 10:12 -> barra 10:10)."""
     hora = execucao.hora_execucao
-    if execucao.regra_id == R2_GAP:
-        c = primeiro_candle_do_dia(ticker, hora.astimezone(BRT).date())
-    else:
-        c = candle_em(ticker, hora)
+    c = candle_em(ticker, hora)
     assert c is not None, (
         f"sem candle: não dá para provar a faixa ({ticker} {hora.isoformat()})")
     p = execucao.preco_execucao
