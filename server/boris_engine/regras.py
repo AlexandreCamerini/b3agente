@@ -8,10 +8,14 @@ Classificação usada por R2/R3/R4 (lado x tipo, D-04):
     limite a favor e executa NO limite — nunca melhor que o limite.
 
 Decisões de implementação:
-  (a) R2 de venda executa na abertura mesmo com o último já abaixo dela: a
-      abertura é preço negociado real e é o que um stop em repouso receberia
-      (LEAN `StopMarketFill`, Nautilus `process_trades_from_bar`). O "nunca
-      acima do último" de D-04 vale para a R3, no contínuo.
+  (a) R2 de venda executa na abertura mesmo com o último já abaixo dela, mas
+      SÓ na janela da abertura (1º tick válido do dia; `decidir` decide a
+      janela): a abertura é preço negociado real e é o que um stop em repouso
+      receberia (LEAN `StopMarketFill`, Nautilus `process_trades_from_bar`).
+      Fora da janela vale `avaliar_gap_tardio` (A3): pior entre abertura e
+      último. O "nunca acima do último" de D-04 vale para R3 e gap tardio.
+      Alvo nunca executa acima do último na venda (A4). A abertura só vale com
+      prova de que é a do dia (A1).
   (b) Abertura ausente com disparo possível ENFILEIRA (D-03) em vez de cair na
       R3: sem a abertura não se sabe se o gap já ocorreu.
   (c) `preco_execucao` é arredondado com round(x, 2) (tick da B3 = R$ 0,01).
@@ -87,35 +91,95 @@ def avaliar_frescor(cotacao: Cotacao, agora: datetime, max_idade_s: int = 900, *
 
 # ------------------------------------------------------------------ R2
 
-def avaliar_gap_abertura(ordem: Ordem, cotacao: Cotacao) -> ResultadoRegra | None:
+def _cruzou(ordem: Ordem, p: float) -> bool:
+    """O preço `p` já atravessou o gatilho no sentido que dispara a ordem?
+    stop venda / alvo compra: p <= g ; stop compra / alvo venda: p >= g."""
+    venda = ordem.lado is Lado.VENDA
+    stop = ordem.tipo in _TIPOS_STOP
+    return p <= ordem.gatilho if venda == stop else p >= ordem.gatilho
+
+
+def _motivo_abertura_nao_confiavel(cotacao: Cotacao, candle_abertura: float | None) -> str | None:
+    """A1: `abertura` não tem carimbo nem data próprios, então só vale com
+    PROVA de que é a do dia: (i) confere com a abertura do 1º candle 5m do
+    dia, quando o estado o traz; (ii) cai dentro de [mínima, máxima] do dia,
+    quando a cotação as traz. Sem nenhuma das duas provas, ou com contradição
+    em qualquer uma, não se executa nela (ENFILEIRAR). Devolve o motivo ou None."""
+    ab = cotacao.abertura
+    prova = False
+    if candle_abertura is not None:
+        if abs(ab - candle_abertura) > 0.005:
+            return "abertura_inconsistente"
+        prova = True
+    mn, mx = cotacao.minima, cotacao.maxima
+    if mn is not None or mx is not None:
+        if not (_preco_valido(mn) and _preco_valido(mx)) or not (mn <= ab <= mx):
+            return "abertura_inconsistente"
+        prova = True
+    return None if prova else "abertura_sem_prova"
+
+
+def avaliar_gap_abertura(ordem: Ordem, cotacao: Cotacao, *,
+                         candle_abertura: float | None = None) -> ResultadoRegra | None:
     """R2-GAP-ABERTURA (LEAN 2b, Nautilus 2a/2b): ordem armada ANTES do início
     do contínuo do dia. None = "R2 não se aplica, siga para R3".
 
     Stop atravessado na abertura executa NA ABERTURA (preço real), não no
     gatilho nem no fechamento da véspera. Alvo executa no limite (D-04; segue
-    Nautilus 2b, diverge do LEAN 2b). Abertura ausente com disparo possível
-    ENFILEIRA. Incidente RENT3 11/12: gatilho 28,00, abertura 27,89 -> 27,89.
+    Nautilus 2b, diverge do LEAN 2b) e só se o último ainda estiver no limite
+    ou além (A4: venda nunca acima do último negócio). Abertura ausente ou sem
+    prova (A1) com disparo possível ENFILEIRA. Incidente RENT3 11/12: gatilho
+    28,00, abertura 27,89 -> 27,89.
+
+    O chamador (decidir) só usa esta função na JANELA da abertura; depois dela
+    vale `avaliar_gap_tardio` (A3).
     """
     if ordem.tipo not in _TIPOS_STOP + _TIPOS_ALVO:
         return None
-    venda = ordem.lado is Lado.VENDA
     stop = ordem.tipo in _TIPOS_STOP
     g = ordem.gatilho
     ab = cotacao.abertura
 
-    def cruzou(p: float) -> bool:
-        # stop venda / alvo compra: p <= g ; stop compra / alvo venda: p >= g
-        return p <= g if venda == stop else p >= g
-
     if ab is None or not _preco_valido(ab):
-        if cruzou(cotacao.preco):
+        if _cruzou(ordem, cotacao.preco):
             return ResultadoRegra(Acao.ENFILEIRAR, R2_GAP, "sem_abertura")
         return None
-    if not cruzou(ab):
+    motivo_ruim = _motivo_abertura_nao_confiavel(cotacao, candle_abertura)
+    if motivo_ruim is not None:
+        if _cruzou(ordem, cotacao.preco):
+            return ResultadoRegra(Acao.ENFILEIRAR, R2_GAP, motivo_ruim)
         return None
-    preco = ab if stop else g
-    return ResultadoRegra(Acao.EXECUTAR, R2_GAP,
-                          "gatilho_cruzado_na_abertura" if stop else "limite_atingido_na_abertura",
+    if not _cruzou(ordem, ab):
+        return None
+    if not stop:
+        # Alvo = limite: nunca melhor que o limite nem além do último negócio.
+        if not _cruzou(ordem, cotacao.preco):
+            return None
+        return ResultadoRegra(Acao.EXECUTAR, R2_GAP, "limite_atingido_na_abertura", round(g, 2))
+    return ResultadoRegra(Acao.EXECUTAR, R2_GAP, "gatilho_cruzado_na_abertura", round(ab, 2))
+
+
+def avaliar_gap_tardio(ordem: Ordem, cotacao: Cotacao, *,
+                       candle_abertura: float | None = None) -> ResultadoRegra | None:
+    """A3/A5: stop armado antes cuja abertura JÁ atravessou o gatilho, mas que
+    só é avaliado fora da janela da abertura (R1 falhou, laço parado). Executar
+    na abertura seria vender acima do mercado de agora: o preço é o PIOR entre
+    a abertura e o último (venda: min; compra: max), no 1º tick válido.
+    None = não se aplica (alvo, abertura sem prova ou gatilho não cruzado na
+    abertura); a R3 segue.
+    """
+    if ordem.tipo not in _TIPOS_STOP:
+        return None
+    ab = cotacao.abertura
+    if ab is None or not _preco_valido(ab) or not _preco_valido(cotacao.preco):
+        return None
+    if _motivo_abertura_nao_confiavel(cotacao, candle_abertura) is not None:
+        return None
+    if not _cruzou(ordem, ab):
+        return None
+    venda = ordem.lado is Lado.VENDA
+    preco = min(ab, cotacao.preco) if venda else max(ab, cotacao.preco)
+    return ResultadoRegra(Acao.EXECUTAR, R3_CONTINUO, "gap_da_abertura_executado_a_mercado",
                           round(preco, 2))
 
 

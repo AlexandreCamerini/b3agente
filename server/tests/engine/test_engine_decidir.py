@@ -18,8 +18,14 @@ def dt(d, h, m, s=0):
 
 
 def cot(preco, as_of, abertura=None, ticker="RENT3", sessao=Sessao.CONTINUO, negocio=True):
+    # A1: a abertura só vale com prova; a faixa do dia aqui é a mínima coerente
+    # (abertura e último dentro dela).
+    mn = mx = None
+    if abertura is not None:
+        mn, mx = min(abertura, preco), max(abertura, preco)
     return Cotacao(ticker=ticker, preco=preco, as_of=as_of, fonte="brapi",
-                   sessao=sessao, houve_negocio_no_dia=negocio, abertura=abertura)
+                   sessao=sessao, houve_negocio_no_dia=negocio, abertura=abertura,
+                   minima=mn, maxima=mx)
 
 
 def ordem(id_="O1", tipo=TipoOrdem.STOP_LOSS, lado=Lado.VENDA, gatilho=28.0,
@@ -203,3 +209,59 @@ def test_a15_dedupe_vem_antes_do_portao_r1():
     assert d.regra_id == "R8-IDEMPOTENCIA"
     [d] = decidir(estado(o, chaves={k}), {"RENT3": velha}, dt(11, 18, 30), CAL)
     assert d.regra_id == "R8-IDEMPOTENCIA"
+
+
+def test_a3_r2_so_na_janela_da_abertura_depois_vira_pior_caso():
+    """Stop de venda 28,00 armado antes, abertura 27,89. 1ª cotação fresca só
+    às 15:00 com último 26,00: nunca vender a 27,89 (R$ 1,89 acima do mercado)."""
+    o = ordem(criada_em=dt(10, 15, 0))
+    [d] = decidir(estado(o), {"RENT3": cot(26.00, dt(11, 15, 0), abertura=27.89)},
+                  dt(11, 15, 1), CAL)
+    assert d.acao is Acao.EXECUTAR and d.regra_id == "R3-PREGAO-CONTINUO"
+    assert d.execucao.preco_execucao == 26.00
+    assert d.execucao.hora_gatilho == dt(11, 10, 0)  # o gap foi na abertura
+    # mesmo caso dentro da janela (10:12) mantém o T1: 27,89
+    [d] = decidir(estado(o), {"RENT3": cot(27.80, dt(11, 10, 11), abertura=27.89)},
+                  dt(11, 10, 12), CAL)
+    assert (d.regra_id, d.execucao.preco_execucao) == ("R2-GAP-ABERTURA", 27.89)
+
+
+def test_a3_t3_gap_real_com_lacuna_executa_no_1o_tick_valido_r5():
+    """VIVT3 abre a 34,40 < stop 34,50, laço parado, 1º tick válido a 33,00:
+    R5 a 33,00, nunca R2 a 34,40."""
+    o = ordem("V", gatilho=34.50, ticker="VIVT3", criada_em=dt(9, 18, 0), qtd=100)
+    est = EstadoMotor(ordens=(o,), ultimo_tick_em=dt(10, 10, 0))
+    [d] = decidir(est, {"VIVT3": cot(33.00, dt(10, 12, 41), abertura=34.40, ticker="VIVT3")},
+                  dt(10, 12, 42), CAL)
+    assert (d.acao, d.regra_id, d.execucao.preco_execucao, d.execucao.atrasada) == (
+        Acao.EXECUTAR, "R5-ATRASO", 33.00, True)
+
+
+def test_a4_alvo_armado_antes_com_ultimo_abaixo_do_limite_nao_executa():
+    o = ordem(tipo=TipoOrdem.ALVO, gatilho=28.0, criada_em=dt(10, 15, 0))
+    [d] = decidir(estado(o), {"RENT3": cot(27.50, dt(11, 14, 1), abertura=28.10)},
+                  dt(11, 14, 1, 5), CAL)
+    assert d.acao is Acao.NADA and d.execucao is None
+
+
+def test_a1_abertura_do_dia_anterior_nao_vira_execucao():
+    """Cotação com abertura 27,16 e mínima do dia 27,68: ENFILEIRAR, nunca 27,16."""
+    o = ordem(criada_em=dt(10, 15, 0))
+    c = Cotacao(ticker="RENT3", preco=27.80, as_of=dt(11, 10, 6), fonte="brapi",
+                sessao=Sessao.CONTINUO, houve_negocio_no_dia=True,
+                abertura=27.16, minima=27.68, maxima=27.95)
+    [d] = decidir(estado(o), {"RENT3": c}, dt(11, 10, 7), CAL)
+    assert (d.acao, d.regra_id, d.motivo) == (Acao.ENFILEIRAR, "R2-GAP-ABERTURA",
+                                              "abertura_inconsistente")
+    assert d.execucao is None
+
+
+def test_a1_abertura_confere_com_o_primeiro_candle_5m_do_dia():
+    from boris_engine import Candle5m
+    o = ordem(criada_em=dt(10, 15, 0))
+    c = Cotacao(ticker="RENT3", preco=27.80, as_of=dt(11, 10, 11), fonte="brapi",
+                sessao=Sessao.CONTINUO, houve_negocio_no_dia=True, abertura=27.16)
+    cand = {"RENT3": (Candle5m(dt(11, 10, 10), 27.89, 28.16, 27.78, 27.94),)}
+    est = EstadoMotor(ordens=(o,), candles5m=cand)
+    [d] = decidir(est, {"RENT3": c}, dt(11, 10, 12), CAL)
+    assert d.motivo == "abertura_inconsistente"

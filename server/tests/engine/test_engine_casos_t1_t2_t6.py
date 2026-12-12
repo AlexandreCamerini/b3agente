@@ -25,9 +25,10 @@ def dt(d, h, m, s=0, mes=12):
 
 
 def cot(ticker, preco, as_of, fonte="brapi", abertura=None, negocio=True,
-        sessao=Sessao.CONTINUO):
+        sessao=Sessao.CONTINUO, minima=None, maxima=None):
     return Cotacao(ticker=ticker, preco=preco, as_of=as_of, fonte=fonte, sessao=sessao,
-                   houve_negocio_no_dia=negocio, abertura=abertura)
+                   houve_negocio_no_dia=negocio, abertura=abertura,
+                   minima=minima, maxima=maxima)
 
 
 def estado(ordem, chaves=frozenset(), ultimo_tick_em=None):
@@ -108,7 +109,9 @@ def test_t1_tick_b_executa_na_abertura_real_27_89():
     """T1: 11/12 10:12, último 27,94 (fechamento da barra 10:10 da fixture,
     as_of 10:11 sintético), abertura real 27,89 (O da barra 10:10)."""
     abertura = primeiro_candle_do_dia("RENT3", date(2026, 12, 11)).abertura
-    c = cot("RENT3", 27.94, dt(11, 10, 11), abertura=abertura)
+    c0 = primeiro_candle_do_dia("RENT3", date(2026, 12, 11))
+    c = cot("RENT3", 27.94, dt(11, 10, 11), abertura=abertura,
+            minima=c0.minima, maxima=c0.maxima)
     ds = decidir(estado(ORDEM_T1, ultimo_tick_em=dt(11, 10, 5, 47)), {"RENT3": c},
                  dt(11, 10, 12), CAL)
     [d] = ds
@@ -123,7 +126,7 @@ def test_t1_tick_b_executa_na_abertura_real_27_89():
 def test_t1_variante_ultimo_27_80_ainda_executa_a_abertura():
     """Precedência R2: relogio 10:16, último 27,80 (fechamento da barra 10:15)."""
     abertura = primeiro_candle_do_dia("RENT3", date(2026, 12, 11)).abertura
-    c = cot("RENT3", 27.80, dt(11, 10, 15, 30), abertura=abertura)
+    c = cot("RENT3", 27.80, dt(11, 10, 15, 30), abertura=abertura, minima=27.78, maxima=28.16)
     [d] = decidir(estado(ORDEM_T1, ultimo_tick_em=dt(11, 10, 12)), {"RENT3": c},
                   dt(11, 10, 16), CAL)
     assert (d.acao, d.regra_id, d.execucao.preco_execucao) == (Acao.EXECUTAR, "R2-GAP-ABERTURA", 27.89)
@@ -135,7 +138,7 @@ def test_t1_nenhuma_decisao_com_27_16():
     for relogio, ult, as_of in [(dt(11, 10, 5, 47), 27.16, dt(10, 17, 0)),
                                 (dt(11, 10, 12), 27.94, dt(11, 10, 11)),
                                 (dt(11, 10, 16), 27.80, dt(11, 10, 15, 30))]:
-        c = cot("RENT3", ult, as_of, abertura=abertura)
+        c = cot("RENT3", ult, as_of, abertura=abertura, minima=27.78, maxima=28.16)
         for d in decidir(estado(ORDEM_T1), {"RENT3": c}, relogio, CAL):
             assert d.execucao is None or d.execucao.preco_execucao != 27.16
 

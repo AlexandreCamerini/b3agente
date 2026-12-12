@@ -112,6 +112,55 @@ def test_t3_sem_historico_de_tick_nao_marca_atrasada():
     assert (d.regra_id, d.execucao.atrasada) == ("R3-PREGAO-CONTINUO", False)
 
 
+def test_t3_a5_gatilho_cruzado_na_lacuna_e_preco_voltou_executa_no_1o_tick_valido():
+    """Revisão A5: o stop de VIVT3 34,50 foi atravessado na barra 11:40 (mínima
+    34,49) durante a lacuna e o preço da retomada voltou para 34,60. A R3 pelo
+    último daria NADA e o stop nunca sairia. Executa no pior caso permitido,
+    min(gatilho, último) = 34,50, atrasada, com hora reconstruída dos candles."""
+    c = {"VIVT3": cot("VIVT3", 34.60, dt(10, 12, 41))}
+    est = EstadoMotor(ordens=(O_VIVT,), ultimo_tick_em=dt(10, 10, 0, 0),
+                      candles5m={"VIVT3": candles_lacuna()["VIVT3"]})
+    [d] = decidir(est, c, dt(10, 12, 42), CAL)
+    assert (d.acao, d.regra_id) == (Acao.EXECUTAR, "R5-ATRASO")
+    e = d.execucao
+    assert e.preco_execucao == 34.50 and e.atrasada is True
+    assert e.hora_gatilho == dt(10, 11, 40)
+    assert e.preco_execucao <= 34.60  # nunca acima do último
+
+
+def test_t3_a5_sem_candles_ou_sem_cruzamento_segue_nada():
+    c = {"VIVT3": cot("VIVT3", 34.60, dt(10, 12, 41))}
+    est = EstadoMotor(ordens=(O_VIVT,), ultimo_tick_em=dt(10, 10, 0, 0))
+    [d] = decidir(est, c, dt(10, 12, 42), CAL)
+    assert d.acao is Acao.NADA
+    # barras até 11:00 não cruzam o gatilho
+    pre = tuple(b for b in candles_lacuna()["VIVT3"] if b.inicio < dt(10, 11, 0))
+    est = EstadoMotor(ordens=(O_VIVT,), ultimo_tick_em=dt(10, 10, 0, 0),
+                      candles5m={"VIVT3": pre})
+    [d] = decidir(est, c, dt(10, 12, 42), CAL)
+    assert d.acao is Acao.NADA
+
+
+def test_t3_a5_barra_anterior_a_criacao_da_ordem_nao_conta():
+    o = Ordem(id="NOVA", tipo=TipoOrdem.STOP_LOSS, lado=Lado.VENDA, ticker="VIVT3",
+              qtd=100, gatilho=34.38, criada_em=dt(10, 12, 20))
+    # a barra 11:55 (mínima 34,38) cruza, mas é anterior à ordem; as de 12:20
+    # em diante (mínima 34,39) não cruzam.
+    est = EstadoMotor(ordens=(o,), ultimo_tick_em=dt(10, 10, 0, 0),
+                      candles5m={"VIVT3": candles_lacuna()["VIVT3"]})
+    [d] = decidir(est, {"VIVT3": cot("VIVT3", 34.60, dt(10, 12, 41))}, dt(10, 12, 42), CAL)
+    assert d.acao is Acao.NADA
+
+
+def test_t3_a5_alvo_nao_executa_abaixo_do_limite():
+    o = Ordem(id="ALVO", tipo=TipoOrdem.ALVO, lado=Lado.VENDA, ticker="VIVT3",
+              qtd=100, gatilho=34.80, criada_em=dt(9, 18, 0))
+    est = EstadoMotor(ordens=(o,), ultimo_tick_em=dt(10, 10, 0, 0),
+                      candles5m={"VIVT3": candles_lacuna()["VIVT3"]})
+    [d] = decidir(est, {"VIVT3": cot("VIVT3", 34.60, dt(10, 12, 41))}, dt(10, 12, 42), CAL)
+    assert d.acao is Acao.NADA
+
+
 # ------------------------------------------------------------ T5 (R6, call descoberta)
 from boris_engine import PosicaoOpcao  # noqa: E402
 

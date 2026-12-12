@@ -35,6 +35,7 @@ from .opcoes import avaliar_perna_vinculada, avaliar_vencimento
 from .watchdog import segundos_sem_tick
 from .regras import (
     ResultadoRegra, avaliar_continuo, avaliar_frescor, avaliar_gap_abertura,
+    avaliar_gap_tardio,
 )
 from .tipos import (
     BRT, R1_FRESCOR, R2_GAP, R3_CONTINUO, R5_ATRASO, R6_PERNA, R7_VENCIMENTO, R8_IDEMPOTENCIA,
@@ -47,6 +48,12 @@ from .tipos import Candle5m, Evento, Lado, Ordem, PosicaoOpcao
 # que seja a regra (R2 às 10:12 não pode virar R3 às 10:16). O dedupe vem
 # antes de R2/R3 para uma ordem já executada não ser reavaliada.
 _REGRAS_EXECUTAVEIS = (R2_GAP, R3_CONTINUO, R5_ATRASO)
+
+
+def _abertura_do_candle(candles: tuple[Candle5m, ...] | None, dia) -> float | None:
+    """A1: abertura do 1º candle 5m do pregão `dia` (prova da abertura do dia)."""
+    do_dia = [b for b in (candles or ()) if b.inicio.astimezone(BRT).date() == dia]
+    return min(do_dia, key=lambda b: b.inicio).abertura if do_dia else None
 
 
 def _hora_gatilho_pelos_candles(o: Ordem, candles: tuple[Candle5m, ...] | None,
@@ -62,6 +69,10 @@ def _hora_gatilho_pelos_candles(o: Ordem, candles: tuple[Candle5m, ...] | None,
     piso = u.replace(minute=u.minute - u.minute % 5, second=0, microsecond=0)
     venda = o.lado is Lado.VENDA
     stop = o.tipo in (TipoOrdem.STOP_LOSS, TipoOrdem.TRAILING)
+    if o.criada_em is not None:
+        # só vale barra que termina depois de a ordem existir
+        c0 = o.criada_em.astimezone(BRT)
+        piso = max(piso, c0.replace(minute=c0.minute - c0.minute % 5, second=0, microsecond=0))
     for b in sorted(candles, key=lambda x: x.inicio):
         if b.inicio < piso or b.inicio > agora:
             continue
@@ -125,6 +136,7 @@ def _perna_de_recompra(o: Ordem, pos: PosicaoOpcao, preco: float, grupo: str,
 def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datetime,
             calendario: Calendario, *, max_idade_s: int = 900,
             limiar_lacuna_s: int = 600,
+            janela_abertura_s: int = 1200,
             corte_vencimento: time = time(18, 0)) -> list[Decisao]:
     if relogio.tzinfo is None:
         raise ValueError("relogio deve ter fuso")
@@ -175,15 +187,40 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
         # regravado a cada edição de gatilho.
         armada_antes = (inicio is not None and o.criada_em is not None
                         and o.criada_em < inicio)
-        r: ResultadoRegra | None = avaliar_gap_abertura(o, c) if armada_antes else None
+        cand_ab = _abertura_do_candle(estado.candles5m.get(o.ticker), dia)
+        # A3: R2 "pura" (preço da abertura, mesmo acima do último) só na JANELA
+        # da abertura — é o 1º tick válido do dia (T1 10:12/10:16). Depois dela
+        # a abertura vira o pior caso contra o último (gap tardio), nunca
+        # execução melhor que o mercado.
+        na_janela = (inicio is not None
+                     and (agora - inicio).total_seconds() <= janela_abertura_s)
+        r: ResultadoRegra | None = None
+        tardio = False
+        if armada_antes:
+            if na_janela:
+                r = avaliar_gap_abertura(o, c, candle_abertura=cand_ab)
+            else:
+                r = avaliar_gap_tardio(o, c, candle_abertura=cand_ab)
+                tardio = r is not None
         if r is None:
             r = avaliar_continuo(o, c)
+            if (r.acao is Acao.NADA and atrasada and o.criada_em is not None
+                    and o.tipo in (TipoOrdem.STOP_LOSS, TipoOrdem.TRAILING)):
+                # A5: gatilho cruzado durante a lacuna e preço de volta ao lado
+                # bom. Só stop (alvo abaixo do limite violaria D-04).
+                hg, _ = _hora_gatilho_pelos_candles(
+                    o, estado.candles5m.get(o.ticker), estado.ultimo_tick_em, agora)
+                if hg is not None:
+                    u = c.preco
+                    pior = min(o.gatilho, u) if o.lado is Lado.VENDA else max(o.gatilho, u)
+                    r = ResultadoRegra(Acao.EXECUTAR, R3_CONTINUO,
+                                       "gatilho_cruzado_na_lacuna", round(pior, 2))
         if r.acao is not Acao.EXECUTAR:
             saida.append(Decisao(o.id, r.acao, r.regra_id, r.motivo))
             continue
 
         regra_id, motivo_hg = r.regra_id, None
-        if r.regra_id == R2_GAP:
+        if r.regra_id == R2_GAP or (tardio and not atrasada):
             hora_gatilho = inicio
         elif atrasada:
             regra_id = R5_ATRASO

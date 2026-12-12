@@ -101,12 +101,15 @@ def replay_motor_detalhe(c: Cenario) -> tuple[int, float, str] | None:
                   gatilho=c.gatilho, criada_em=ultima.inicio + timedelta(minutes=5))
     abertura_dia = c.barras[0].abertura
     ultimo_tick = None
+    mn = mx = None  # faixa do dia até o tick (prova da abertura, A1)
     for i, b in enumerate(c.barras):
         for off, preco in zip(_OFFSETS, (b.abertura, b.maxima, b.minima, b.fechamento)):
             t = b.inicio + off
+            mn = preco if mn is None else min(mn, preco)
+            mx = preco if mx is None else max(mx, preco)
             cot = Cotacao(ticker=c.ticker, preco=preco, as_of=t, fonte="yahoo",
                           sessao=Sessao.CONTINUO, houve_negocio_no_dia=True,
-                          abertura=abertura_dia)
+                          abertura=abertura_dia, minima=mn, maxima=mx)
             est = EstadoMotor(ordens=(ordem,), ultimo_tick_em=ultimo_tick)
             for dec in decidir(est, {c.ticker: cot}, t, CAL):
                 if dec.acao is Acao.EXECUTAR and dec.execucao is not None:

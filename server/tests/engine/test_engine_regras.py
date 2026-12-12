@@ -15,16 +15,17 @@ from boris_engine import (
 from boris_engine.idempotencia import chave_idempotencia
 from boris_engine.regras import (
     ResultadoRegra, avaliar_continuo, avaliar_frescor, avaliar_gap_abertura,
-    validar_ordem_ao_salvar,
+    avaliar_gap_tardio, validar_ordem_ao_salvar,
 )
 
 DIA = datetime(2026, 12, 11, 10, 30, tzinfo=BRT)
 
 
 def cot(preco=27.94, as_of=DIA, sessao=Sessao.CONTINUO, negocio=True,
-        abertura=None, ticker="RENT3"):
+        abertura=None, ticker="RENT3", minima=None, maxima=None):
     return Cotacao(ticker=ticker, preco=preco, as_of=as_of, fonte="yahoo",
-                   sessao=sessao, houve_negocio_no_dia=negocio, abertura=abertura)
+                   sessao=sessao, houve_negocio_no_dia=negocio, abertura=abertura,
+                   minima=minima, maxima=maxima)
 
 
 def ordem(tipo=TipoOrdem.STOP_LOSS, lado=Lado.VENDA, gatilho=28.0, ticker="RENT3"):
@@ -130,12 +131,12 @@ def test_r1_inicio_continuo_barra_leilao_de_pre_abertura():
 # ---------------------------------------------------------------- R2
 
 def test_r2_stop_venda_executa_na_abertura_mesmo_com_ultimo_abaixo():
-    r = avaliar_gap_abertura(ordem(gatilho=28.0), cot(preco=27.80, abertura=27.89))
+    r = avaliar_gap_abertura(ordem(gatilho=28.0), cot(preco=27.80, abertura=27.89), candle_abertura=27.89)
     assert r == ResultadoRegra(Acao.EXECUTAR, "R2-GAP-ABERTURA", r.motivo, 27.89)
 
 
 def test_r2_stop_venda_abertura_acima_do_gatilho_segue_para_r3():
-    assert avaliar_gap_abertura(ordem(gatilho=28.0), cot(preco=27.80, abertura=28.10)) is None
+    assert avaliar_gap_abertura(ordem(gatilho=28.0), cot(preco=27.80, abertura=28.10), candle_abertura=28.10) is None
 
 
 def test_r2_sem_abertura_com_disparo_possivel_enfileira():
@@ -150,28 +151,28 @@ def test_r2_sem_abertura_sem_disparo_possivel_segue():
 
 def test_r2_stop_compra_executa_na_abertura():
     o = ordem(lado=Lado.COMPRA, gatilho=10.0)
-    r = avaliar_gap_abertura(o, cot(preco=10.1, abertura=10.20))
+    r = avaliar_gap_abertura(o, cot(preco=10.1, abertura=10.20), candle_abertura=10.20)
     assert (r.acao, r.preco_execucao) == (Acao.EXECUTAR, 10.20)
     assert avaliar_gap_abertura(o, cot(preco=9.9, abertura=9.95)) is None
 
 
 def test_r2_alvo_venda_executa_no_limite_nunca_melhor():
-    r = avaliar_gap_abertura(ordem(TipoOrdem.ALVO, Lado.VENDA, 30.0), cot(preco=30.6, abertura=30.50))
+    r = avaliar_gap_abertura(ordem(TipoOrdem.ALVO, Lado.VENDA, 30.0), cot(preco=30.6, abertura=30.50), candle_abertura=30.50)
     assert (r.acao, r.preco_execucao, r.regra_id) == (Acao.EXECUTAR, 30.0, "R2-GAP-ABERTURA")
 
 
 def test_r2_alvo_compra_executa_no_limite():
-    r = avaliar_gap_abertura(ordem(TipoOrdem.ALVO, Lado.COMPRA, 20.0), cot(preco=19.4, abertura=19.50))
+    r = avaliar_gap_abertura(ordem(TipoOrdem.ALVO, Lado.COMPRA, 20.0), cot(preco=19.4, abertura=19.50), candle_abertura=19.50)
     assert (r.acao, r.preco_execucao) == (Acao.EXECUTAR, 20.0)
 
 
 def test_r2_trailing_se_comporta_como_stop_loss():
-    r = avaliar_gap_abertura(ordem(TipoOrdem.TRAILING, Lado.VENDA, 28.0), cot(preco=27.8, abertura=27.89))
+    r = avaliar_gap_abertura(ordem(TipoOrdem.TRAILING, Lado.VENDA, 28.0), cot(preco=27.8, abertura=27.89), candle_abertura=27.89)
     assert (r.acao, r.preco_execucao) == (Acao.EXECUTAR, 27.89)
 
 
 def test_r2_stop_gain_se_comporta_como_alvo():
-    r = avaliar_gap_abertura(ordem(TipoOrdem.STOP_GAIN, Lado.VENDA, 30.0), cot(preco=30.6, abertura=30.50))
+    r = avaliar_gap_abertura(ordem(TipoOrdem.STOP_GAIN, Lado.VENDA, 30.0), cot(preco=30.6, abertura=30.50), candle_abertura=30.50)
     assert (r.acao, r.preco_execucao) == (Acao.EXECUTAR, 30.0)
 
 
@@ -299,3 +300,65 @@ def test_r4_a9_cotacao_atrasada_e_no_futuro_recusam():
     assert (v.ok, v.codigo) == (False, 409) and v.motivo.endswith("cotacao_atrasada")
     v = validar_ordem_ao_salvar(ordem(gatilho=27.0), cot(), DIA - timedelta(hours=3))
     assert (v.ok, v.codigo) == (False, 409) and v.motivo.endswith("cotacao_no_futuro")
+
+
+# ---------------------------------------------------------------- R2: A1, A3, A4
+
+def test_r2_a1_abertura_fora_da_faixa_do_dia_enfileira():
+    """RENT3 11/12: abertura 27,16 (fechamento da véspera) com mínima do dia
+    27,68: o stop NÃO executa a 27,16 (preço que não existiu no dia)."""
+    c = cot(preco=27.80, abertura=27.16, minima=27.68, maxima=27.95)
+    r = avaliar_gap_abertura(ordem(gatilho=28.0), c)
+    assert (r.acao, r.motivo, r.preco_execucao) == (Acao.ENFILEIRAR, "abertura_inconsistente", None)
+    c = cot(preco=27.80, abertura=28.40, minima=27.68, maxima=27.95)
+    assert avaliar_gap_abertura(ordem(gatilho=28.0), c).motivo == "abertura_inconsistente"
+
+
+def test_r2_a1_abertura_sem_nenhuma_prova_enfileira():
+    r = avaliar_gap_abertura(ordem(gatilho=28.0), cot(preco=27.80, abertura=27.89))
+    assert (r.acao, r.motivo) == (Acao.ENFILEIRAR, "abertura_sem_prova")
+
+
+def test_r2_a1_abertura_contradiz_o_candle_do_dia():
+    r = avaliar_gap_abertura(ordem(gatilho=28.0), cot(preco=27.80, abertura=27.16),
+                             candle_abertura=27.89)
+    assert (r.acao, r.motivo) == (Acao.ENFILEIRAR, "abertura_inconsistente")
+
+
+def test_r2_a1_prova_pela_faixa_do_dia_aceita():
+    c = cot(preco=27.80, abertura=27.89, minima=27.78, maxima=28.16)
+    r = avaliar_gap_abertura(ordem(gatilho=28.0), c)
+    assert (r.acao, r.preco_execucao) == (Acao.EXECUTAR, 27.89)
+
+
+def test_r2_a1_abertura_ruim_sem_disparo_possivel_segue_para_r3():
+    c = cot(preco=28.5, abertura=27.16, minima=28.4, maxima=28.6)
+    assert avaliar_gap_abertura(ordem(gatilho=28.0), c) is None
+
+
+def test_r2_a4_alvo_com_ultimo_pior_que_o_limite_nao_executa_acima_do_mercado():
+    """ALVO de venda 28,00, abertura 28,10 (cruzou), último 27,50: executar a
+    28,00 venderia R$ 0,50 acima do mercado (D-04). R2 não se aplica; R3 dá NADA."""
+    o = ordem(TipoOrdem.ALVO, Lado.VENDA, 28.0)
+    c = cot(preco=27.50, abertura=28.10)
+    assert avaliar_gap_abertura(o, c, candle_abertura=28.10) is None
+    assert avaliar_gap_tardio(o, c, candle_abertura=28.10) is None
+    assert avaliar_continuo(o, c).acao is Acao.NADA
+    # espelho: alvo de compra 20,00, abertura 19,90, último 20,40
+    o = ordem(TipoOrdem.ALVO, Lado.COMPRA, 20.0)
+    assert avaliar_gap_abertura(o, cot(preco=20.40, abertura=19.90), candle_abertura=19.90) is None
+
+
+def test_r2_a3_gap_tardio_executa_ao_pior_entre_abertura_e_ultimo():
+    o = ordem(gatilho=28.0)
+    r = avaliar_gap_tardio(o, cot(preco=26.0, abertura=27.89), candle_abertura=27.89)
+    assert (r.acao, r.regra_id, r.preco_execucao) == (Acao.EXECUTAR, "R3-PREGAO-CONTINUO", 26.0)
+    # último acima da abertura (recuperou): a abertura é o pior caso
+    r = avaliar_gap_tardio(o, cot(preco=27.95, abertura=27.89), candle_abertura=27.89)
+    assert r.preco_execucao == 27.89
+    # compra: max
+    oc = ordem(lado=Lado.COMPRA, gatilho=10.0)
+    assert avaliar_gap_tardio(oc, cot(preco=10.5, abertura=10.2), candle_abertura=10.2).preco_execucao == 10.5
+    # abertura não cruzou, ou sem prova: não se aplica
+    assert avaliar_gap_tardio(o, cot(preco=26.0, abertura=28.1), candle_abertura=28.1) is None
+    assert avaliar_gap_tardio(o, cot(preco=26.0, abertura=27.89)) is None
