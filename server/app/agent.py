@@ -501,6 +501,9 @@ def in_market_hours(now: datetime = None) -> bool:
     tratava como pregão o call de fechamento, a zona morta até 17:30 e TODOS os
     feriados da B3. Cada uma dessas janelas custava passada intraday (65 ativos)
     e consulta de cotação por usuário, sem dado novo para buscar.
+
+    2026-12-12 (quick 261212-men): a grade é POR DATA (`pregao.grade(d)`):
+    contínuo até 16:55 no verão americano e até 17:55 no inverno.
     """
     from . import pregao  # import local: sem ciclo (pregao não importa agent)
     return pregao.in_market_hours(now)
@@ -716,8 +719,9 @@ def vencimento_liquidavel(expiration: str, agora) -> bool:
     pregão — antes disso o contrato ainda negocia e o único spot disponível é o
     da véspera. Vencimento futuro: não.
 
-    Revisão adversarial (2026-12-11): o corte do próprio dia é `pregao.AFTER_FIM`
-    (18:00), NÃO `FECHAMENTO` (16:55). O ciclo roda fora do pregão (`/api/cycle`,
+    Revisão adversarial (2026-12-11): o corte do próprio dia é `pregao.corte_vencimento(d)`
+    = fim do call + 60 min (18:00 no verão, 19:00 no inverno; decisão do Alex
+    2026-12-12, que trocou o 18:00 fixo), NÃO o fim do contínuo do dia. O ciclo roda fora do pregão (`/api/cycle`,
     run-now, laço com `B3_AFTER_MARKET`) e o candle diário do dia do vencimento é
     "vela em formação" até o after-market acabar: às 16:56 o close ainda é
     parcial e a liquidação é irreversível. Depois das 18:00 o candle é o final.
@@ -729,7 +733,7 @@ def vencimento_liquidavel(expiration: str, agora) -> bool:
     if exp < hoje:
         return True
     if exp == hoje:
-        return (agora.hour, agora.minute) >= _pregao.AFTER_FIM
+        return (agora.hour, agora.minute) >= _pregao.corte_vencimento(agora.date())
     return False
 
 
@@ -801,7 +805,7 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
         #
         # 261211-psj (2026-12-11, R7): o corte deixou de ser "antes da ABERTURA do dia
         # do vencimento" e passou a ser `vencimento_liquidavel` — no próprio dia só
-        # depois do FECHAMENTO (16:55). Às 10:00 o spot disponível era o da véspera
+        # depois do fim do pregão do dia (corte = fim do call + 60, `pregao.corte_vencimento`: 18:00 verão, 19:00 inverno). Às 10:00 o spot disponível era o da véspera
         # e o sistema registrou "COMPRA a R$ 0,00". Segue ANTES do provedor.
         opts = [p for p in opts
                 if p.get("expiration") and vencimento_liquidavel(str(p["expiration"]), _agora)]
@@ -2025,7 +2029,7 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
     09:15), lendo do `candle_cache` sem custo de rede.
     Fase 10: o mesmo laço arma a ponte gatilho→put — hook próprio, gate próprio (`B3_PUT_BRIDGE_HHMM`, default 09:30), lendo o Radar já armazenado, sem custo de rede extra e sem scheduler novo.
     Fase 11: o mesmo laço avança o ciclo de vida das sugestões de put — hook próprio, gate próprio (`B3_PUT_LIFECYCLE_HHMM`, default 09:45), lendo o cache de candles, sem custo de rede e sem scheduler novo.
-    quick 261013-u7w: o mesmo laço grava o snapshot de fechamento do patrimônio de cada conta (`snapshot_diario`, janela 17:05-17:15 BRT de dia de pregão) — hook próprio, fora do kill-switch, usa o `quotes_getter` do laço (um lote por tick)."""
+    quick 261013-u7w: o mesmo laço grava o snapshot de fechamento do patrimônio de cada conta (`snapshot_diario`, janela relativa ao fim do call do dia — verão 17:05-17:15, inverno 18:05-18:15 BRT — de dia de pregão) — hook próprio, fora do kill-switch, usa o `quotes_getter` do laço (um lote por tick)."""
     interval = interval_s or int(os.environ.get("B3_AGENT_INTERVAL_S") or INTERVAL_S_DEFAULT)
     # 260824-kc2: preferência por classe de push. Import local (padrão do
     # arquivo, ex.: `_alertar_kill_switch` e os hooks abaixo) e FORA do
@@ -2046,6 +2050,12 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
             }, user_id=None)
         except Exception as e:  # noqa: BLE001 — heartbeat nunca derruba o laço
             print(f"[agent] heartbeat: {e}")
+        # REGRA-03 (2026-12-12): grade da B3 sem vigência cadastrada => aviso 1x/dia.
+        try:
+            from . import pregao as _pregao
+            _pregao.avisar_grade_a_confirmar()
+        except Exception as e:  # noqa: BLE001
+            print(f"[agent] aviso de grade: {e}")
         # C-37: alerta ATIVO de kill-switch ligado — pendurado AQUI, logo
         # após o heartbeat e ANTES do primeiro portão do kill-switch mais
         # abaixo neste laço (dentro do gate de pregão). Atrás do portão, o
@@ -2124,13 +2134,13 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                 await put_lifecycle.maybe_run(conn)
             except Exception as e:  # noqa: BLE001 — o ciclo de vida nunca derruba o laço
                 print(f"[put-lifecycle] hook do scheduler falhou: {e}")
-            # quick 261013-u7w (2026-10-13): snapshot de FECHAMENTO do patrimônio de cada conta — janela [17:05, 17:15) BRT de dia de pregão, contas pendentes retentadas a cada tick. FORA do gate de kill-switch e de in_market_hours de propósito: mede, nunca executa ordem, e o pregão intraday já fechou às 16:55. `try/except` PRÓPRIO: nenhuma falha daqui chega ao heartbeat nem ao ciclo de stop/alvo.
+            # quick 261013-u7w (2026-10-13): snapshot de FECHAMENTO do patrimônio de cada conta — janela [fim do call+5, +15) BRT de dia de pregão (verão 17:05–17:15, inverno 18:05–18:15; quick 261212-men), contas pendentes retentadas a cada tick. FORA do gate de kill-switch e de in_market_hours de propósito: mede, nunca executa ordem, e o pregão intraday já fechou (fim do contínuo do dia, 16:55 verão / 17:55 inverno). `try/except` PRÓPRIO: nenhuma falha daqui chega ao heartbeat nem ao ciclo de stop/alvo.
             try:
                 from . import snapshot_diario  # import local: sem ciclo de import
                 await snapshot_diario.maybe_run(conn, quotes_getter)
             except Exception as e:  # noqa: BLE001 — o snapshot nunca derruba o laço
                 print(f"[snapshot-diario] hook do scheduler falhou: {e}")
-            # Fase 51 (51-05): card "Seu dia na bolsa" — depois do snapshot de fechamento de propósito (o job espera o ponto da carteira até 17:40). FORA do gate de kill-switch e de in_market_hours: mede e avisa, nunca executa ordem. `try/except` PRÓPRIO: nenhuma falha daqui chega ao heartbeat nem ao ciclo de stop/alvo.
+            # Fase 51 (51-05): card "Seu dia na bolsa" — depois do snapshot de fechamento de propósito (o job espera o ponto da carteira até fim do call+40: 17:40 no verão, 18:40 no inverno). FORA do gate de kill-switch e de in_market_hours: mede e avisa, nunca executa ordem. `try/except` PRÓPRIO: nenhuma falha daqui chega ao heartbeat nem ao ciclo de stop/alvo.
             try:
                 from . import dia_na_bolsa  # import local: sem ciclo de import
                 await dia_na_bolsa.maybe_run(conn)
@@ -2483,7 +2493,7 @@ def status_snapshot(conn, interval_s: int = None) -> dict:
                 "avaliacaoAnalises": {"porDia": 1},
                 "aquecimentoFundamentos": {"porDia": 1},
                 # ADITIVA 2026-10-13 (quick 261013-u7w): janela [hhmm, ate) e se o intervalo do laço cabe nela.
-                "snapshotDiario": {"hhmm": snapshot_diario.janela_hhmm(), "ate": "17:15", "diaUtil": True,
+                "snapshotDiario": {"hhmm": snapshot_diario.janela()[0], "ate": snapshot_diario.janela()[1], "diaUtil": True,
                                    "intervaloOk": snapshot_diario.intervalo_ok()},
             },
         },

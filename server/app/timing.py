@@ -47,6 +47,26 @@ RESSALVA_CALIBRAGEM = ("O veredito/confluência 15m é contexto, não critério:
                        "não no intraday.")
 
 
+# Idade (min) da última barra FECHADA a partir da qual o feed deixa de ser
+# "~15 min de atraso". Saudável: barra fechada há ~15 min + atraso do feed +
+# intervalo da passada, por volta de 45 min contada do INÍCIO da barra. 60 é a
+# fronteira do caso real (2026-12-12, REGRA-01): no inverno o contínuo vai até
+# 17:55 e a série 15m do Yahoo para às ~16:55/17:00, então às 17:45 a barra de
+# 16:45 tem 60 min — antes isso caía em "mercado fechado".
+IDADE_BARRA_MAX_MIN = 60
+
+
+def _idade_barra_min(as_of: str, agora) -> Optional[int]:
+    """Minutos entre o `asOf` ('AAAA-MM-DD HH:MM', BRT) e `agora`; None se não der."""
+    try:
+        barra = datetime.strptime(str(as_of)[:16], "%Y-%m-%d %H:%M")
+        ref = agora.astimezone(intraday.BRT) if agora.tzinfo else agora
+        ref = ref.replace(tzinfo=None)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return int((ref - barra).total_seconds() // 60)
+
+
 def _agora_brt() -> datetime:
     """Relógio do pregão (BRT) — mesma referência da passada intraday."""
     return datetime.now(intraday.BRT)
@@ -61,7 +81,7 @@ def _hora_de(as_of: Optional[str]) -> str:
 
 def avaliar(plano: Optional[dict], resumo15m: Optional[dict],
             passada_ok: bool = True, pregao_aberto: bool = True,
-            data_sessao: Optional[str] = None) -> dict:
+            data_sessao: Optional[str] = None, agora=None) -> dict:
     """Núcleo PURO do timing: plano diário × barra 15m fechada => estado.
 
     `plano` é o dict de setups.plano_operacional/plano_do_resultado (diário);
@@ -108,6 +128,17 @@ def avaliar(plano: Optional[dict], resumo15m: Optional[dict],
                 "asOf": (resumo15m or {}).get("asOf"),
                 "motivo": ("Última barra de 15m fechada ainda é do pregão anterior "
                            "(%s) — nada de hoje para verificar." % data_barra)}
+    # A barra pode ser de HOJE e mesmo assim velha (REGRA-01, 2026-12-12): só a
+    # data não mede o atraso. Com `agora`, barra com >= IDADE_BARRA_MAX_MIN vira
+    # sem_dado com a idade REAL — nunca o "~15 min" de RESSALVA_ATRASO.
+    if agora is not None:
+        idade = _idade_barra_min((resumo15m or {}).get("asOf"), agora)
+        if idade is not None and idade >= IDADE_BARRA_MAX_MIN:
+            return {**base, "estado": "sem_dado", "barraAtrasada": True,
+                    "idadeBarraMin": idade, "asOf": (resumo15m or {}).get("asOf"),
+                    "motivo": ("Última barra de 15m fechada tem %d min (%s) — o feed "
+                               "está bem mais atrasado que o normal; sem leitura de "
+                               "gatilho." % (idade, (resumo15m or {}).get("asOf")))}
     cobertura = (resumo15m or {}).get("cobertura")
     if (resumo15m or {}).get("lacuna") and isinstance(cobertura, (int, float)) \
             and cobertura < COBERTURA_MIN:
@@ -180,8 +211,10 @@ def montar(radar_stored: Optional[dict], intra_stored: Optional[dict],
     resumo = intraday.resumo_do_ticker(intra_stored, ticker)
     fresca = intraday.passada_fresca(intra_stored, agora=agora)
     aberto = intraday.in_market_hours(agora) if agora is not None else intraday.in_market_hours()
-    hoje = (agora or _agora_brt()).date().isoformat()
-    aval = avaliar(plano, resumo, passada_ok=fresca, pregao_aberto=aberto, data_sessao=hoje)
+    ref = agora or _agora_brt()
+    hoje = ref.date().isoformat()
+    aval = avaliar(plano, resumo, passada_ok=fresca, pregao_aberto=aberto,
+                   data_sessao=hoje, agora=ref)
     if item is None:
         aval = {"estado": "sem_plano",
                 "motivo": "Ativo fora do Radar diário armazenado (ou Radar ainda não rodou hoje)."}
@@ -193,6 +226,7 @@ def montar(radar_stored: Optional[dict], intra_stored: Optional[dict],
     # fechado insinua que existiria barra nova se o feed fosse melhor.
     fora = bool(aval.get("foraDoPregao"))
     ontem = bool(aval.get("barraDeOutroDia"))
+    atrasada = bool(aval.get("barraAtrasada"))
     chave_frase = estado
     hora_barra = _hora_de(aval.get("asOf"))
     if fora:
@@ -206,6 +240,14 @@ def montar(radar_stored: Optional[dict], intra_stored: Optional[dict],
         ressalvas = ["Última barra de 15m FECHADA: %s (pregão anterior). A leitura "
                      "de hoje começa quando a primeira barra do dia fechar."
                      % (aval.get("asOf") or "—")]
+    elif atrasada:
+        # Pregão aberto e barra de hoje, mas com idade de 60 min ou mais: a
+        # ressalva carrega a idade medida, não o "~15 min" do caso normal.
+        chave_frase = "barra_atrasada"
+        ressalvas = ["Última barra de 15m FECHADA: %s — %d min de atraso medido, "
+                     "bem acima dos ~15 min normais do feed; não dá para verificar "
+                     "a condição agora." % (aval.get("asOf") or "—",
+                                            aval.get("idadeBarraMin") or 0)]
     else:
         ressalvas = [RESSALVA_ATRASO]
     if aval.get("lacuna"):

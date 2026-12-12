@@ -466,3 +466,35 @@ def test_b2_acao_e_opcao_avisam_uma_vez_cada(monkeypatch):
     assert len(_avisos(r1)) == 2
     assert set(db.kv_get(c, "avisoForaPregao", user_id="u1")["chaves"]) == {"acao:PETR4", "opcao:PETRH380"}
     assert _avisos(_run(c, {"PETR4": 37.5}, option_quotes_getter=g)) == []
+
+
+# --- 2026-12-12 (quick 261212-men, TESTES-04): o INCIDENTE no inverno ---------
+# Desde 03/11/2026 o contínuo vai até 17:55. O agente ficou 1h sem vigiar stop e
+# alvo (16:55-17:55) porque o corte era fixo. Mutação confirmada na revisão:
+# reintroduzir `... and (h, m) < pregao.FECHAMENTO` no wrapper do agente deixava
+# 149 testes verdes, porque todos rodavam em outubro.
+INVERNO_1730 = datetime(2026, 12, 14, 17, 30, tzinfo=BRT)
+
+
+def test_wrapper_do_agente_segue_a_grade_do_inverno():
+    assert agent.in_market_hours(datetime(2026, 12, 14, 17, 30, tzinfo=BRT)) is True
+    assert agent.in_market_hours(datetime(2026, 12, 14, 17, 54, tzinfo=BRT)) is True
+    assert agent.in_market_hours(datetime(2026, 12, 14, 17, 55, tzinfo=BRT)) is False
+
+
+def test_stop_atingido_as_17h30_no_inverno_executa(monkeypatch):
+    fixar_instante(monkeypatch, INVERNO_1730)
+    c = _conn()
+    _seed(c)
+    r = _run(c, {"PETR4": 37.5})
+    assert r["executed"] == 1 and not r.get("mercadoFechado")
+    assert not db.kv_get(c, "positions", user_id="u1")
+
+
+def test_stop_as_17h55_no_inverno_nao_executa(monkeypatch):
+    fixar_instante(monkeypatch, datetime(2026, 12, 14, 17, 55, tzinfo=BRT))
+    c = _conn()
+    _seed(c)
+    r = _run(c, {"PETR4": 37.5})
+    assert r["executed"] == 0 and r["mercadoFechado"] is True
+    _nada_executado(c)

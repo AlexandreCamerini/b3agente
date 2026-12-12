@@ -253,6 +253,8 @@ TIMING = {
         # Pregão aberto, primeira barra de 15m do dia ainda não fechou: a última
         # evidência é do pregão anterior e não sustenta estado de hoje.
         "aguardando_barra": "Pregão aberto — aguardando a primeira barra de 15m do dia fechar; até lá, sem leitura de gatilho.",
+        # 2026-12-12: barra de hoje, mas com 60 min ou mais (feed parado).
+        "barra_atrasada": "Pregão aberto, mas a última barra de 15m fechada é de {hora} — feed atrasado; sem leitura de gatilho.",
     },
     "educacional": {
         "gatilho": "A condição de estudo foi atingida na vela de {hora} — o nível do plano de estudo foi alcançado.",
@@ -263,6 +265,8 @@ TIMING = {
         "fora_pregao": "Fora do pregão — última barra de 15m às {hora}; a condição volta a ser verificada na abertura.",
         "fora_pregao_sem_hora": "Fora do pregão — a condição volta a ser verificada na abertura.",
         "aguardando_barra": "Pregão aberto — a primeira barra de 15m do dia ainda não fechou; a condição de hoje só pode ser verificada depois disso.",
+        # 2026-12-12: barra de hoje, mas com 60 min ou mais (feed parado).
+        "barra_atrasada": "Pregão aberto, mas a última barra de 15m fechada é de {hora} — o dado está atrasado; a condição não pode ser verificada agora.",
     },
 }
 
@@ -523,7 +527,7 @@ DIA_NA_BOLSA = {
         "ver_conceito": "Ver {conceito} →",
         "selo_p95": "raro: percentil 95 em 12 meses",
         "selo_atr": "acima de 2×ATR(14) do ativo",
-        "convite_pergunta": "Quer receber este resumo às 17:15, nos dias de pregão?",
+        "convite_pergunta": "Quer receber este resumo logo após o fechamento, nos dias de pregão?",
         "convite_aceitar": "Quero receber",
         "convite_recusar": "Agora não",
         "convite_ok_aceite": "Combinado. Você recebe o resumo no fechamento de dias de pregão.",
@@ -532,7 +536,7 @@ DIA_NA_BOLSA = {
         "erro_tentar": "Tentar novamente",
         "atrasado": "Este é o resumo de {data}. O de hoje ainda não foi gerado.",
         "sr_carregando": "Carregando o resumo do dia",
-        "config_rotulo": "Resumo do fechamento (17:15)",
+        "config_rotulo": "Resumo do fechamento",
         "decisao_4sem": "{X} dias de decisão nas últimas 4 semanas",
         "decisao_4sem_um": "1 dia de decisão nas últimas 4 semanas",
         "decisao_4sem_zero": "Nenhum dia de decisão nas últimas 4 semanas ainda. Explorar o resumo do dia conta.",
@@ -621,7 +625,7 @@ DIA_NA_BOLSA = {
         "ver_conceito": "Ver {conceito} →",
         "selo_p95": "raro: percentil 95 em 12 meses",
         "selo_atr": "acima de 2×ATR(14) do ativo",
-        "convite_pergunta": "Quer receber este resumo às 17:15, nos dias de pregão?",
+        "convite_pergunta": "Quer receber este resumo logo após o fechamento, nos dias de pregão?",
         "convite_aceitar": "Quero receber",
         "convite_recusar": "Agora não",
         "convite_ok_aceite": "Combinado. Você recebe o resumo no fechamento de dias de pregão.",
@@ -630,7 +634,7 @@ DIA_NA_BOLSA = {
         "erro_tentar": "Tentar novamente",
         "atrasado": "Este é o resumo de {data}. O de hoje ainda não foi gerado.",
         "sr_carregando": "Carregando o resumo do dia",
-        "config_rotulo": "Resumo do fechamento (17:15)",
+        "config_rotulo": "Resumo do fechamento",
         "decisao_4sem": "{X} dias de decisão nas últimas 4 semanas",
         "decisao_4sem_um": "1 dia de decisão nas últimas 4 semanas",
         "decisao_4sem_zero": "Nenhum dia de decisão nas últimas 4 semanas ainda. Explorar o resumo do dia conta.",

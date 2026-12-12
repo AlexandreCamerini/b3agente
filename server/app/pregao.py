@@ -23,17 +23,69 @@ Os feriados MÓVEIS são derivados da Páscoa, então o calendário vale para
 qualquer ano sem manutenção anual e sem dependência nova. O que a B3 anuncia
 caso a caso (24/12 e 31/12, luto oficial, etc.) entra em `_EXCECOES` ou na env
 `B3_FERIADOS_EXTRA`.
+
+GRADE POR DATA (2026-12-12, quick 261212-men): a grade horária NÃO é fixa — a
+B3 a troca junto com o horário de verão dos EUA (OC 055/2026-VNC, vigente desde
+03/11/2026: contínuo 10:00–17:55, call até 18:00, sem after-market diário; OC
+005/2026-PRE, verão 09/03–02/11/2026: contínuo até 16:55, call até 17:00,
+after 17:30–18:00). `grade(d)` é a fonte única: tabela datada de vigências
+confirmadas por ofício + envelope seguro fora delas (DECISIONS.md 2026-12-12).
+As constantes `ABERTURA`/`FECHAMENTO`/`AFTER_*` ficam só por compatibilidade
+(grade de VERÃO); código novo lê `grade(d)`.
 """
 import os
 from datetime import date, datetime, timedelta, timezone
+from typing import NamedTuple, Optional
 
 BRT = timezone(timedelta(hours=-3))
 
-# Mercado a vista, fracionário, balcão organizado e fundos (tabela da B3).
+# LEGADO (2026-12-12): grade de VERÃO americano (OC 005/2026-PRE). Mantidas
+# exportadas só por compatibilidade; NÃO usar em código novo — ler `grade(d)`.
 ABERTURA = (10, 0)      # início da negociação contínua
 FECHAMENTO = (16, 55)   # fim da negociação contínua (o call de fechamento não negocia)
 AFTER_INICIO = (17, 30)
 AFTER_FIM = (18, 0)
+
+# Corte do vencimento de opção no PRÓPRIO dia. LEGADO (valor de verão): a regra
+# vigente é `corte_vencimento(d)` = fim do call + 60 min (decisão do Alex,
+# DECISIONS.md 2026-12-12, "passa para 19:00"). Antes era 18:00 fixo, que no
+# inverno coincidia com o fim do call e podia ler o candle diário ainda parcial.
+CORTE_VENCIMENTO_DIA = (18, 0)
+CORTE_VENCIMENTO_DESLOC_MIN = 60
+
+
+class Grade(NamedTuple):
+    """Grade do mercado à vista num dia. `fechamento` = fim do contínuo."""
+    abertura: tuple
+    fechamento: tuple
+    fim_call: tuple
+    after: Optional[tuple]   # ((h, m), (h, m)) ou None
+    regime: str
+    fonte: str
+
+
+GRADE_VERAO_EUA = Grade((10, 0), (16, 55), (17, 0), ((17, 30), (18, 0)),
+                        "verao_eua", "OC 005/2026-PRE")
+GRADE_INVERNO_EUA = Grade((10, 0), (17, 55), (18, 0), None,
+                          "inverno_eua", "OC 055/2026-VNC")
+# Envelope seguro fora de qualquer vigência confirmada: executa só até 16:55
+# (interseção das duas grades: nunca com a B3 em call) e as janelas
+# pós-fechamento usam o fim de call mais tardio (18:00). Sem after-market.
+GRADE_A_CONFIRMAR = Grade((10, 0), (16, 55), (18, 0), None,
+                          "a_confirmar", "sem ofício para a data (envelope seguro)")
+
+# Vigências CONFIRMADAS por ofício, [início, fim] inclusivos.
+#  • verão americano 2026: OC 005/2026-PRE (09/03 a 02/11/2026).
+#  • inverno 2026/27: OC 055/2026-VNC (publicado 29/10/2026, vigente desde
+#    03/11/2026). O ofício não tem data de fim; 14/03/2027 é o domingo de início
+#    do DST americano de 2027 (2º domingo de março) — a troca vale do dia útil
+#    seguinte. A regra DST só fecha a vigência aberta, nunca estende a grade.
+# Ofício novo -> nova linha aqui ou env `B3_GRADE_VIGENCIAS`.
+_VIGENCIAS = (
+    (date(2026, 3, 9), date(2026, 11, 2), GRADE_VERAO_EUA),
+    (date(2026, 11, 3), date(2027, 3, 14), GRADE_INVERNO_EUA),
+)
+_REGIMES_ENV = {"verao": GRADE_VERAO_EUA, "inverno": GRADE_INVERNO_EUA}
 
 # Feriados nacionais de data fixa em que a B3 não abre.
 _FIXOS = {
@@ -83,6 +135,103 @@ def _extra_da_env() -> set:
     return out
 
 
+def _vigencias_da_env() -> list:
+    """`B3_GRADE_VIGENCIAS=2027-03-15:2027-11-07=verao,...` (início e fim
+    inclusivos; regime `verao`|`inverno`). Item malformado é ignorado — nunca
+    derruba o laço. Tem precedência sobre `_VIGENCIAS`."""
+    out = []
+    for pedaco in (os.environ.get("B3_GRADE_VIGENCIAS") or "").split(","):
+        pedaco = pedaco.strip()
+        if not pedaco:
+            continue
+        try:
+            datas, regime = pedaco.split("=")
+            ini, fim = datas.split(":")
+            g = _REGIMES_ENV[regime.strip().lower()]
+            di = date(*(int(x) for x in ini.strip().split("-")))
+            df = date(*(int(x) for x in fim.strip().split("-")))
+        except (ValueError, TypeError, KeyError):
+            continue
+        out.append((di, df, g._replace(fonte="env B3_GRADE_VIGENCIAS")))
+    return out
+
+
+def agora_brt() -> datetime:
+    """Ponto de relógio patchável (testes fixam a data sem tocar o resto)."""
+    return datetime.now(BRT)
+
+
+def _grade_base(d: date) -> Grade:
+    for ini, fim, g in _vigencias_da_env():
+        if ini <= d <= fim:
+            return g
+    for ini, fim, g in _VIGENCIAS:
+        if ini <= d <= fim:
+            return g
+    return GRADE_A_CONFIRMAR
+
+
+def grade(d: date = None) -> Grade:
+    """Grade horária da B3 na data `d`: env, depois tabela, depois envelope.
+
+    Quarta-feira de Cinzas (Páscoa − 46): o contínuo só abre às 13:00 (OC
+    003/2026-VNC e OC 057/2026-VNC; 2026-12-12, REGRA-04). O resto da grade
+    do dia não muda."""
+    d = d or agora_brt().date()
+    g = _grade_base(d)
+    if d == _pascoa(d.year) - timedelta(days=46):
+        g = g._replace(abertura=(13, 0))
+    return g
+
+
+_AVISO_GRADE_DIA = None   # último dia de pregão em que o aviso saiu
+
+
+def avisar_grade_a_confirmar(d: date = None) -> bool:
+    """REGRA-03 (2026-12-12): `_VIGENCIAS` expira em silêncio — passada a última
+    linha, `grade()` cai no envelope (contínuo até 16:55) e, no inverno
+    seguinte, o agente voltaria a parar a vigia de stop/alvo com a B3 aberta.
+    Registra no `obslog` (nível warn) UMA vez por dia de pregão em que a grade
+    do dia é `a_confirmar`. True só quando emitiu. Nunca levanta."""
+    global _AVISO_GRADE_DIA
+    try:
+        d = d or agora_brt().date()
+        if not is_trading_day(d) or grade(d).regime != "a_confirmar":
+            return False
+        if _AVISO_GRADE_DIA == d:
+            return False
+        _AVISO_GRADE_DIA = d
+        from . import obslog  # import local: sem ciclo
+        obslog.log("pregao", "grade horária da B3 a_confirmar em %s: sem vigência em "
+                   "_VIGENCIAS (envelope seguro: executa só até 16:55). Cadastre a "
+                   "vigência do ofício ou B3_GRADE_VIGENCIAS." % d.isoformat(),
+                   level="warn")
+        return True
+    except Exception:  # noqa: BLE001 — aviso nunca derruba o laço
+        return False
+
+
+def grade_a_confirmar_hoje() -> bool:
+    try:
+        return grade(agora_brt().date()).regime == "a_confirmar"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def apos_fim_call(d: date, minutos: int) -> tuple:
+    """(h, m) = fim do call do dia `d` + `minutos` (pode ser negativo)."""
+    h, m = grade(d).fim_call
+    t = h * 60 + m + minutos
+    return (t // 60, t % 60)
+
+
+def corte_vencimento(d: date) -> tuple:
+    """(h, m) a partir do qual a opção que vence em `d` liquida NO PRÓPRIO dia:
+    fim do call + 60 min — 18:00 no verão americano, 19:00 no inverno, 19:00 no
+    envelope `a_confirmar` (decisão do Alex 2026-12-12)."""
+    return apos_fim_call(d, CORTE_VENCIMENTO_DESLOC_MIN)
+
+
 def feriados(ano: int) -> set:
     """Todos os feriados da B3 no ano: fixos + móveis + exceções + env."""
     p = _pascoa(ano)
@@ -108,7 +257,7 @@ def is_trading_day(d: date = None) -> bool:
     (radar, aquecimento de fundamentos, avaliação de análises) — eles rodam
     fora da janela de horário de propósito (o radar é 8h45, pré-abertura),
     mas não faz sentido nenhum rodarem em sábado ou feriado."""
-    d = d or datetime.now(BRT).date()
+    d = d or agora_brt().date()
     return d.weekday() < 5 and not is_holiday(d)
 
 
@@ -145,14 +294,18 @@ def in_market_hours(now: datetime = None) -> bool:
     """A bolsa está negociando AGORA? Fonte única — `agent.in_market_hours`
     delega para cá, e com ele intraday/timing/timing_watch inteiros.
 
-    Fora: pré-abertura (09:45–10:00), call de fechamento (16:55–17:00), a zona
-    morta até 17:30 e o after-market (salvo `B3_AFTER_MARKET=1`).
+    Usa a grade DO DIA (`grade(d)`). Fora: pré-abertura (09:45–10:00), call de
+    fechamento, zona morta e after-market — este só existe onde a grade do dia
+    tem after (verão) E `B3_AFTER_MARKET=1`.
     """
     if dev_mercado_aberto_forcado():
         return True
-    agora = now or datetime.now(BRT)
+    agora = now or agora_brt()
+    if agora.tzinfo is not None:
+        agora = agora.astimezone(BRT)  # naive segue como BRT
     if not is_trading_day(agora.date()):
         return False
-    if _dentro(agora, ABERTURA, FECHAMENTO):
+    g = grade(agora.date())
+    if _dentro(agora, g.abertura, g.fechamento):
         return True
-    return after_market_ligado() and _dentro(agora, AFTER_INICIO, AFTER_FIM)
+    return bool(g.after) and after_market_ligado() and _dentro(agora, g.after[0], g.after[1])

@@ -89,13 +89,20 @@ def _radar(plano=PLANO_COMPRA):
     return {"results": [{"ticker": "AAAA3", "veredito": "compra", "plano": plano}]}
 
 
+def _agora_1530():
+    """Hoje 15:30 BRT — fixa o relógio do montar (2026-12-12: o timing agora
+    mede a idade da barra pelo relógio; sem `agora` o teste dependeria da hora
+    em que a suíte roda)."""
+    return datetime.now(BRT).replace(hour=15, minute=30, second=0, microsecond=0)
+
+
 def _intra(close=40.5, at=None, **kw):
     return {"at": (at or datetime.now(BRT)).isoformat(),
             "resultados": [_r15(close, **kw)]}
 
 
 def test_montar_estudo_sem_verbo_de_ordem_e_com_hora_da_barra():
-    r = timing.montar(_radar(), _intra(), "AAAA3", "estudo")
+    r = timing.montar(_radar(), _intra(at=_agora_1530()), "AAAA3", "estudo", agora=_agora_1530())
     assert r["estado"] == "gatilho"
     assert r["frase"] == skill_ref.timing_txt("educacional", "gatilho", "15:15")
     assert "15:15" in r["frase"]
@@ -106,14 +113,14 @@ def test_montar_estudo_sem_verbo_de_ordem_e_com_hora_da_barra():
 
 
 def test_montar_operador_fala_como_mesa():
-    r = timing.montar(_radar(), _intra(), "AAAA3", "operador")
+    r = timing.montar(_radar(), _intra(at=_agora_1530()), "AAAA3", "operador", agora=_agora_1530())
     assert r["frase"] == skill_ref.timing_txt("operador", "gatilho", "15:15")
     assert "ATINGIDO" in r["frase"]
 
 
 def test_montar_contexto_15m_carrega_ressalva_de_calibragem():
     # ADR-002 Decisão 4: o veredito 15m é contexto, nunca critério
-    r = timing.montar(_radar(), _intra(), "AAAA3", "estudo")
+    r = timing.montar(_radar(), _intra(at=_agora_1530()), "AAAA3", "estudo", agora=_agora_1530())
     assert r["contexto15m"]["aviso"] == timing.RESSALVA_CALIBRAGEM
     assert r["contexto15m"]["veredito"] == "compra"
 
@@ -254,3 +261,35 @@ def test_base_do_timing_expoe_alvo_do_plano_fase50():
         a = timing.avaliar(plano, r15, passada_ok=True, pregao_aberto=True, data_sessao=_hoje())
         assert a["alvo"] == 23.5 and a["alvo1"] == 21.0
         assert a["gatilho"] == 20.0 and a["invalidacao"] == 19.0
+
+
+# --- 2026-12-12 (quick 261212-men, REGRA-01): barra velha com o pregão aberto ---
+# No inverno o contínuo vai até 17:55 e a série 15m do Yahoo para por volta das
+# 16:55/17:00: das ~17:15 em diante a "última barra fechada" tem 60 min ou mais.
+# Chamar isso de "~15 min de atraso" fere os princípios 3 e 4.
+
+def test_avaliar_barra_do_dia_com_60min_ou_mais_vira_sem_dado():
+    agora = datetime(2026, 12, 14, 17, 45, tzinfo=BRT)
+    r = timing.avaliar(PLANO_COMPRA, _r15(41.0, as_of="2026-12-14 16:45"),
+                       data_sessao="2026-12-14", agora=agora)
+    assert r["estado"] == "sem_dado"
+    assert r["barraAtrasada"] is True
+    assert r["idadeBarraMin"] == 60
+    assert not r.get("barraDeOutroDia")
+
+
+def test_avaliar_barra_recente_segue_avaliando_com_agora():
+    agora = datetime(2026, 12, 14, 14, 14, tzinfo=BRT)   # feed ~15 min + barra
+    r = timing.avaliar(PLANO_COMPRA, _r15(41.0, as_of="2026-12-14 13:30"),
+                       data_sessao="2026-12-14", agora=agora)
+    assert r["estado"] == "gatilho"
+
+
+def test_montar_inverno_17h45_barra_16h45_nao_diz_15_min():
+    agora = datetime(2026, 12, 14, 17, 45, tzinfo=BRT)
+    intra = _intra(at=agora - timedelta(minutes=5), as_of="2026-12-14 16:45")
+    r = timing.montar(_radar(), intra, "AAAA3", "estudo", agora=agora)
+    assert r["estado"] == "sem_dado" and r["barraAtrasada"] is True
+    assert timing.RESSALVA_ATRASO not in r["ressalvas"]
+    assert any("16:45" in x and "60" in x for x in r["ressalvas"])
+    assert "16:45" in r["frase"]

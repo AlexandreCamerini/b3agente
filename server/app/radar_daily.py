@@ -34,7 +34,12 @@ HHMM_DEFAULT = "08:45"
 # Hora em que a vela DIÁRIA de um pregão está consolidada (após o leilão de
 # fechamento e o after-market). Não é o horário do pregão: é o instante a
 # partir do qual uma leitura que não enxergou aquele dia está atrasada.
+#
+# 2026-12-12 (quick 261212-men, CONSUMIDORES-02): `FECHAMENTO_H` fica só como
+# LEGADO de verão. A hora vem da grade do dia — fim do call + 60 min (o mesmo
+# deslocamento que o verão tinha): 18:00 no verão, 19:00 no inverno americano.
 FECHAMENTO_H = 18
+DESLOC_CONSOLIDACAO_MIN = 60
 
 # Telemetria em memória (aparece no status_snapshot da Observabilidade)
 LAST_DAILY = {"date": None, "atLabel": None, "duracaoS": None, "erro": None}
@@ -210,7 +215,8 @@ def ultimo_fechamento(now: Optional[datetime] = None) -> Optional[datetime]:
         d = now - timedelta(days=i)
         if d.weekday() >= 5:
             continue
-        fech = d.replace(hour=FECHAMENTO_H, minute=0, second=0, microsecond=0)
+        h, m = pregao.apos_fim_call(d.date(), DESLOC_CONSOLIDACAO_MIN)
+        fech = d.replace(hour=h, minute=m, second=0, microsecond=0)
         if fech <= now:
             return fech
     return None

@@ -31,6 +31,11 @@ def injetar_relogio(monkeypatch, instante: datetime) -> None:
         return original(now if now is not None else instante)
 
     monkeypatch.setattr(pregao, "in_market_hours", _in_market_hours)
+    # 2026-12-12 (quick 261212-men, TESTES-05): `market_status` e `pregao.grade()`
+    # sem argumento leem `pregao.agora_brt()`. Sem fixá-lo, o harness devolvia o
+    # 'aberto' injetado com a grade/estação do relógio REAL (resultado dependente
+    # da época em que a suíte roda).
+    monkeypatch.setattr(pregao, "agora_brt", lambda: instante)
 
 
 def injetar_data(monkeypatch, instante: datetime) -> None:

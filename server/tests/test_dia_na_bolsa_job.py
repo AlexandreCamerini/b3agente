@@ -652,3 +652,30 @@ def test_agent_tem_hook_do_job_e_marco_motor():
     assert src.count("dia_na_bolsa.maybe_run") == 1 and src.count('"marcoMotor"') == 1
     assert src.index("snapshot_diario.maybe_run") < src.index("dia_na_bolsa.maybe_run") \
         < src.index("ADR-001 (item 7): passada INTRADAY")
+
+
+# --- 2026-12-12 (quick 261212-men, TESTES-01/02): as janelas no INVERNO ------------
+# Os testes acima rodam em outubro (verão), onde 17:30/17:40 coincidem com o valor
+# antigo fixo. Mutação confirmada na revisão: voltar `(17, 30)` na linha do
+# `atrasado` ou `ESPERA_SNAPSHOT` em `maybe_run` deixava a suíte verde.
+
+def test_payload_atrasado_segue_o_fim_do_call_no_inverno():
+    c = _conn()
+    # card de segunda 14/12/2026 (inverno: call até 18:00 => atrasado >= 18:30)
+    db.kv_set(c, dnb.K_CARD, {"data": "2026-12-14", "calculadoEm": "14/12 18:20",
+                              "familias": {"1": {"fato": None}}, "chamadas": {}},
+              user_id="u1")
+    cedo = dnb.payload_para(c, "u1", "estudo", dt(17, 45, "2026-12-15"))
+    assert cedo["card"]["atrasado"] is False
+    tarde = dnb.payload_para(c, "u1", "estudo", dt(18, 30, "2026-12-15"))
+    assert tarde["card"]["atrasado"] is True
+
+
+def test_maybe_run_espera_o_snapshot_ate_18h40_no_inverno(monkeypatch):
+    c = _conn()
+    rede = Rede(monkeypatch)
+    # 14/12/2026, 18:25: dentro da janela do job (padrão 18:20), snapshot do dia
+    # ainda não gravado e a espera vai até 18:40 => nada roda (nem rede).
+    assert _run(dnb.maybe_run(c, dt(18, 25, "2026-12-14"))) is None
+    assert rede.calls == [] and rede.ibov_calls == 0
+    assert dnb.last_run_date(c) is None

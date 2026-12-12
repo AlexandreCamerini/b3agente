@@ -178,7 +178,22 @@ def registrar_vistos(conn, uid: str, tickers: list, origem: str,
 # 17:20, não 17:15: o snapshot de fechamento ocupa [17:05, 17:15) e o Yahoo tem
 # cerca de 15 min de atraso; "por volta das 17:15" (D-12) vira 17:20 para que a
 # barra de hoje já esteja finalizada quando o job pedir. O texto do convite
-# mantém "17:15" como horário aproximado prometido ao usuário.
+# mantinha "17:15" como horário aproximado; desde 2026-12-12 (quick 261212-men,
+# REGRA-02) o convite NÃO promete hora ("logo após o fechamento"), porque no
+# inverno o push sai às 18:20.
+# NOTA 2026-12-12 (quick 261212-men): os horários 17:xx desta nota são do VERÃO.
+#
+# 2026-12-12 (quick 261212-men): as janelas deixam de ser fixas — cada uma mantém
+# o deslocamento que tinha no verão em relação ao FIM DO CALL do dia (17:00 no
+# verão, 18:00 no inverno americano; OC 055/2026-VNC). Verão: padrão 17:20,
+# INICIO_MIN 17:10, espera do snapshot 17:40, barra final após 17:10, atrasado
+# 17:30. Inverno: 18:20 / 18:10 / 18:40 / 18:10 / 18:30. As constantes abaixo
+# ficam como LEGADO de verão (ninguém as lê); use as funções por dia.
+DESLOC_PADRAO_MIN = 20
+DESLOC_INICIO_MIN = 10
+DESLOC_ESPERA_SNAPSHOT_MIN = 40
+DESLOC_EOD_FINAL_MIN = 10
+DESLOC_ATRASADO_MIN = 30
 HHMM_DEFAULT = "17:20"
 INICIO_MIN = (17, 10)
 FIM = (20, 0)
@@ -188,14 +203,14 @@ FIM = (20, 0)
 # não envia push: depois das 20h ele chega como notícia velha e invade horário
 # pessoal; o Radar das 08:45 traz o "e se" de ontem.
 PUSH_ATE_HORA = 20
-ESPERA_SNAPSHOT = (17, 40)       # espera o snapshot até aqui; depois segue sem ele
+ESPERA_SNAPSHOT = (17, 40)       # LEGADO verão: espera o snapshot até aqui; ver espera_snapshot(d)
 INTERVALO_PASSADAS_S = 600       # >= 10 min entre passadas (não martelar o Yahoo)
 YAHOO_MAX_DEFAULT = 120          # teto diário de buscas Yahoo (somando as passadas)
 MIN_BARRAS = 253                 # 252 anteriores (p95 e 52 semanas) + hoje
 JANELA_YAHOO = "2y"              # a mesma janela da calibração (51-04)
 CONCORRENCIA = 4
 TIMEOUT_BUSCA_S = 25
-EOD_FINAL = (17, 10)             # barra de hoje só é final se buscada depois disso
+EOD_FINAL = (17, 10)             # LEGADO verão: barra de hoje só é final se buscada depois disso; ver eod_final(d)
 IBOV = "^IBOV"                   # marcador interno na lista de prioridade
 MAX_LINHAS_F1 = 3
 MAX_LINHAS_F2 = 10
@@ -209,14 +224,36 @@ def enabled() -> bool:
     return not os.environ.get("B3_DIA_NA_BOLSA_OFF")
 
 
-def _hhmm() -> str:
-    raw = (os.environ.get("B3_DIA_NA_BOLSA_HHMM") or HHMM_DEFAULT).strip()
+def inicio_min(d) -> tuple:
+    return pregao.apos_fim_call(d, DESLOC_INICIO_MIN)
+
+
+def hhmm_default(d) -> str:
+    return "%02d:%02d" % pregao.apos_fim_call(d, DESLOC_PADRAO_MIN)
+
+
+def espera_snapshot(d) -> tuple:
+    return pregao.apos_fim_call(d, DESLOC_ESPERA_SNAPSHOT_MIN)
+
+
+def eod_final(d) -> tuple:
+    return pregao.apos_fim_call(d, DESLOC_EOD_FINAL_MIN)
+
+
+def atrasado_a_partir(d) -> tuple:
+    return pregao.apos_fim_call(d, DESLOC_ATRASADO_MIN)
+
+
+def _hhmm(now: Optional[datetime] = None) -> str:
+    d = (now or _agora()).date()
+    padrao = hhmm_default(d)
+    raw = (os.environ.get("B3_DIA_NA_BOLSA_HHMM") or padrao).strip()
     try:
         h, m = (int(x) for x in raw.split(":"))
-        assert 0 <= h <= 23 and 0 <= m <= 59 and INICIO_MIN <= (h, m) < FIM
+        assert 0 <= h <= 23 and 0 <= m <= 59 and inicio_min(d) <= (h, m) < FIM
         return f"{h:02d}:{m:02d}"
-    except Exception:  # noqa: BLE001 — inválido cai no default
-        return HHMM_DEFAULT
+    except Exception:  # noqa: BLE001 — inválido ou fora da faixa do dia cai no default do dia
+        return padrao
 
 
 def _max_yahoo() -> int:
@@ -227,7 +264,7 @@ def _max_yahoo() -> int:
 
 
 def _alvo(now: datetime) -> datetime:
-    hh, mm = _hhmm().split(":")
+    hh, mm = _hhmm(now).split(":")
     return now.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
 
 
@@ -298,12 +335,13 @@ def _rotulo_fonte(src) -> str:
 
 def _eod_epoch(hoje: str) -> float:
     y, m, d = (int(x) for x in hoje.split("-"))
-    return datetime(y, m, d, EOD_FINAL[0], EOD_FINAL[1], tzinfo=BRT).timestamp()
+    h, mi = eod_final(datetime(y, m, d).date())
+    return datetime(y, m, d, h, mi, tzinfo=BRT).timestamp()
 
 
 def _finalizada(meta: dict, hoje: str) -> bool:
     """Barra de hoje FINALIZADA no cache: último candle de hoje E busca feita
-    depois das 17:10 BRT (uma barra de hoje revalidada no meio do pregão é
+    depois de `eod_final(hoje)` BRT (fim do call+10; 17:10 verão, 18:10 inverno) (uma barra de hoje revalidada no meio do pregão é
     parcial e não vale como fechamento) E histórico suficiente."""
     cs = meta.get("candles") or []
     return (len(cs) >= MIN_BARRAS and cs[-1].get("date") == hoje
@@ -840,7 +878,7 @@ async def maybe_run(conn, now: Optional[datetime] = None) -> Optional[dict]:
         if not final and not should_run(now, last):
             return None
         if not final:
-            if snapshot_diario.last_run_date(conn) != hoje and (now.hour, now.minute) < ESPERA_SNAPSHOT:
+            if snapshot_diario.last_run_date(conn) != hoje and (now.hour, now.minute) < espera_snapshot(now.date()):
                 return None            # espera o ponto de fechamento da carteira
             if _tentativa_recente(conn, now):
                 return None
@@ -904,7 +942,7 @@ def payload_para(conn, uid: str, modo: str, agora: Optional[datetime] = None) ->
             fato = dict(f3["fato"])
             fato["conceito"] = {**fato["conceito"], "rotulo": _rotulo_conceito(fato["conceito"], modo)}
             familias["3"] = {**f3, "fato": fato}
-        atrasado = bool(pregao.is_trading_day(hoje) and (agora.hour, agora.minute) >= (17, 30)
+        atrasado = bool(pregao.is_trading_day(hoje) and (agora.hour, agora.minute) >= atrasado_a_partir(hoje)
                         and str(card.get("data")) < hoje.isoformat())
         saida = {"data": card["data"], "dataLabel": _data_br(card["data"])[:5],
                  "calculadoEm": card.get("calculadoEm"), "atrasado": atrasado, "ordem": ordem,
