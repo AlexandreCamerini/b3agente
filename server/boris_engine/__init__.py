@@ -28,6 +28,14 @@ from .tipos import (
     R9_WATCHDOG,
     REGRAS,
 )
+from .regras import (
+    ResultadoRegra,
+    avaliar_continuo,
+    avaliar_frescor,
+    avaliar_gap_abertura,
+    validar_ordem_ao_salvar,
+)
+from .idempotencia import chave_idempotencia
 from .calendario import (
     CalendarioB3,
     Grade,
@@ -39,6 +47,12 @@ from .calendario import (
 )
 
 __all__ = [
+    "ResultadoRegra",
+    "avaliar_continuo",
+    "avaliar_frescor",
+    "avaliar_gap_abertura",
+    "validar_ordem_ao_salvar",
+    "chave_idempotencia",
     "CalendarioB3",
     "Grade",
     "GRADE_INVERNO_EUA",
