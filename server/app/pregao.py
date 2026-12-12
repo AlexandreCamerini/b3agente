@@ -182,6 +182,40 @@ def grade(d: date = None) -> Grade:
     return g
 
 
+_AVISO_GRADE_DIA = None   # último dia de pregão em que o aviso saiu
+
+
+def avisar_grade_a_confirmar(d: date = None) -> bool:
+    """REGRA-03 (2026-12-12): `_VIGENCIAS` expira em silêncio — passada a última
+    linha, `grade()` cai no envelope (contínuo até 16:55) e, no inverno
+    seguinte, o agente voltaria a parar a vigia de stop/alvo com a B3 aberta.
+    Registra no `obslog` (nível warn) UMA vez por dia de pregão em que a grade
+    do dia é `a_confirmar`. True só quando emitiu. Nunca levanta."""
+    global _AVISO_GRADE_DIA
+    try:
+        d = d or agora_brt().date()
+        if not is_trading_day(d) or grade(d).regime != "a_confirmar":
+            return False
+        if _AVISO_GRADE_DIA == d:
+            return False
+        _AVISO_GRADE_DIA = d
+        from . import obslog  # import local: sem ciclo
+        obslog.log("pregao", "grade horária da B3 a_confirmar em %s: sem vigência em "
+                   "_VIGENCIAS (envelope seguro: executa só até 16:55). Cadastre a "
+                   "vigência do ofício ou B3_GRADE_VIGENCIAS." % d.isoformat(),
+                   level="warn")
+        return True
+    except Exception:  # noqa: BLE001 — aviso nunca derruba o laço
+        return False
+
+
+def grade_a_confirmar_hoje() -> bool:
+    try:
+        return grade(agora_brt().date()).regime == "a_confirmar"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def apos_fim_call(d: date, minutos: int) -> tuple:
     """(h, m) = fim do call do dia `d` + `minutos` (pode ser negativo)."""
     h, m = grade(d).fim_call

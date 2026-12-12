@@ -167,3 +167,35 @@ def test_quarta_de_cinzas_abre_as_13h():
     assert pregao.in_market_hours(em(13, 0)) is True
     # o dia seguinte volta à abertura normal
     assert pregao.grade(date(2027, 2, 11)).abertura == (10, 0)
+
+
+# --- 2026-12-12 (quick 261212-men, REGRA-03): vigência expirada não é silêncio --
+# A tabela _VIGENCIAS termina em 14/03/2027. Sem linha nova, o inverno 2027/28
+# cairia no envelope (16:55) com a B3 aberta até 17:55 — o incidente que esta
+# quick corrige. O sinal precisa existir: obslog 1x/dia de pregão + /api/health.
+
+def test_grade_a_confirmar_avisa_uma_vez_por_dia_de_pregao(monkeypatch):
+    from app import obslog
+    monkeypatch.setattr(pregao, "_AVISO_GRADE_DIA", None)
+    obslog.reset()
+    qua = date(2027, 11, 10)                       # sem vigência cadastrada
+    assert pregao.grade(qua).regime == "a_confirmar"
+    assert pregao.avisar_grade_a_confirmar(qua) is True
+    assert pregao.avisar_grade_a_confirmar(qua) is False      # 1x por dia
+    msgs = [r for r in obslog.recent(50) if "grade" in str(r).lower()]
+    assert len(msgs) == 1 and "a_confirmar" in str(msgs[0])
+    # outro dia de pregão avisa de novo; fim de semana e grade confirmada não
+    assert pregao.avisar_grade_a_confirmar(date(2027, 11, 11)) is True
+    assert pregao.avisar_grade_a_confirmar(date(2027, 11, 13)) is False  # sábado
+    assert pregao.avisar_grade_a_confirmar(date(2026, 12, 14)) is False  # inverno confirmado
+
+
+def test_health_expoe_grade_a_confirmar(monkeypatch):
+    from app import main
+    monkeypatch.setattr(pregao, "agora_brt",
+                        lambda: datetime(2027, 11, 10, 17, 30, tzinfo=BRT))
+    r = TestClient(main.app).get("/api/health").json()
+    assert r["gradeAConfirmar"] is True
+    monkeypatch.setattr(pregao, "agora_brt",
+                        lambda: datetime(2026, 12, 14, 17, 30, tzinfo=BRT))
+    assert TestClient(main.app).get("/api/health").json()["gradeAConfirmar"] is False

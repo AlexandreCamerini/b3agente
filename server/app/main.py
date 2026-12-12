@@ -1702,8 +1702,12 @@ async def health(scope: Optional[str] = Depends(current_scope)):
         laco_vivo, hb_ha_s = bool(hb.get("lacoVivo")), hb.get("haS")
     except Exception:  # noqa: BLE001
         laco_vivo, hb_ha_s = None, None
+    # 2026-12-12 (REGRA-03): aditivo — true quando a grade do dia caiu no
+    # envelope seguro por falta de vigência cadastrada (pregao._VIGENCIAS).
+    from . import pregao as _pregao  # import local: mesmo padrão de market_status
     return {"ok": True, "build": SERVER_BUILD_ID, "lacoVivo": laco_vivo,
-            "heartbeatHaS": hb_ha_s, "degradado": bool(pregao_aberto and laco_vivo is not True)}
+            "heartbeatHaS": hb_ha_s, "degradado": bool(pregao_aberto and laco_vivo is not True),
+            "gradeAConfirmar": _pregao.grade_a_confirmar_hoje()}
 
 
 # ADR-23 (Fase 4) — contrato mínimo de observabilidade publicado para o

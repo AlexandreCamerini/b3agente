@@ -2050,6 +2050,12 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
             }, user_id=None)
         except Exception as e:  # noqa: BLE001 — heartbeat nunca derruba o laço
             print(f"[agent] heartbeat: {e}")
+        # REGRA-03 (2026-12-12): grade da B3 sem vigência cadastrada => aviso 1x/dia.
+        try:
+            from . import pregao as _pregao
+            _pregao.avisar_grade_a_confirmar()
+        except Exception as e:  # noqa: BLE001
+            print(f"[agent] aviso de grade: {e}")
         # C-37: alerta ATIVO de kill-switch ligado — pendurado AQUI, logo
         # após o heartbeat e ANTES do primeiro portão do kill-switch mais
         # abaixo neste laço (dentro do gate de pregão). Atrás do portão, o
