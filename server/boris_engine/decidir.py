@@ -31,7 +31,10 @@ from collections.abc import Mapping
 from datetime import datetime, time
 
 from .idempotencia import chave_idempotencia
-from .opcoes import avaliar_perna_vinculada, avaliar_vencimento
+from .opcoes import (
+    avaliar_perna_coberta, avaliar_perna_vinculada, avaliar_vencimento,
+    calls_vendidas_abertas,
+)
 from .watchdog import segundos_sem_tick
 from .regras import (
     ResultadoRegra, avaliar_continuo, avaliar_frescor, avaliar_gap_abertura,
@@ -235,22 +238,40 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
             cotacao_as_of=c.as_of, fonte=c.fonte, regra_id=regra_id,
             versao_motor=VERSAO_MOTOR, atrasada=atrasada, chave_idempotencia=chave,
             motivo_hora_gatilho=motivo_hg)
-        perna = None
-        if o.perna_vinculada_id is not None:
-            pos = next((p for p in estado.posicoes_opcao if p.id == o.perna_vinculada_id), None)
-            perna = avaliar_perna_vinculada(
-                o, pos, cotacoes.get(pos.ticker) if pos is not None else None,
-                agora, max_idade_s=max_idade_s, inicio_continuo=inicio)
-            if perna.aplica and perna.bloqueio_motivo is not None:
-                # R6 fail-closed: nenhuma perna sai sozinha.
-                saida.append(Decisao(o.id, Acao.ENFILEIRAR, R6_PERNA, perna.bloqueio_motivo))
-                continue
-        com_perna = perna is not None and perna.aplica
+        # R6 (A6): a cobertura é a existência de CALL vendida aberta sobre a
+        # ação, com ou sem link; o link, quando existe, também é conferido.
+        pernas: list[tuple[PosicaoOpcao, float]] = []
+        bloqueio = None
+        if o.lado is Lado.VENDA:
+            cobertas = {p.id: p for p in calls_vendidas_abertas(
+                estado.posicoes_opcao, o.ticker, dia)}
+            if o.perna_vinculada_id is not None:
+                lk = next((p for p in estado.posicoes_opcao
+                           if p.id == o.perna_vinculada_id), None)
+                rl = avaliar_perna_vinculada(
+                    o, lk, cotacoes.get(lk.ticker) if lk is not None else None,
+                    agora, max_idade_s=max_idade_s, inicio_continuo=inicio)
+                if rl.bloqueio_motivo is not None:
+                    bloqueio = rl.bloqueio_motivo
+                else:
+                    cobertas.setdefault(lk.id, lk)
+            for pid in sorted(cobertas):
+                p = cobertas[pid]
+                rp = avaliar_perna_coberta(p, cotacoes.get(p.ticker), agora,
+                                           max_idade_s=max_idade_s, inicio_continuo=inicio)
+                if rp.bloqueio_motivo is not None:
+                    bloqueio = bloqueio or rp.bloqueio_motivo
+                else:
+                    pernas.append((p, rp.preco_recompra))
+        if bloqueio is not None:
+            # R6 fail-closed: nenhuma perna sai sozinha.
+            saida.append(Decisao(o.id, Acao.ENFILEIRAR, R6_PERNA, bloqueio))
+            continue
         saida.append(Decisao(o.id, Acao.EXECUTAR, regra_id, r.motivo,
                              chave_idempotencia=chave, execucao=ex,
                              ticker=o.ticker, lado=o.lado, qtd=o.qtd,
-                             grupo=chave if com_perna else None))
-        if com_perna:
-            saida.append(_perna_de_recompra(o, pos, perna.preco_recompra, chave, ex,
-                                            cotacoes[pos.ticker], agora, dia))
+                             grupo=chave if pernas else None))
+        for p, preco_recompra in pernas:
+            saida.append(_perna_de_recompra(o, p, preco_recompra, chave, ex,
+                                            cotacoes[p.ticker], agora, dia))
     return saida

@@ -230,6 +230,46 @@ def test_t5_posicao_ausente_bloqueia():
         (Acao.ENFILEIRAR, "R6-PERNA-VINCULADA", "perna_vinculada_ausente")]
 
 
+def _t5_sem_link(link=None):
+    o = Ordem(id="T5S", tipo=TipoOrdem.STOP_LOSS, lado=Lado.VENDA, ticker="VIVT3", qtd=100,
+              gatilho=34.50, perna_vinculada_id=link)
+    return EstadoMotor(ordens=(o,), posicoes_opcao=(CALL,))
+
+
+def test_t5_a6_call_vendida_aberta_sem_link_tambem_gera_as_duas_pernas():
+    """Revisão A6: o prompt condiciona a R6 à EXISTÊNCIA da call vendida, não
+    ao link. Sem link, a venda da ação não sai sozinha (call descoberta)."""
+    ds = decidir(_t5_sem_link(None), cotacoes_t5(), dt(2, 12, 0), CAL)
+    assert [(d.regra_id, d.lado) for d in ds] == [
+        ("R3-PREGAO-CONTINUO", Lado.VENDA), ("R6-PERNA-VINCULADA", Lado.COMPRA)]
+    assert ds[0].grupo == ds[1].grupo is not None
+    assert ds[1].ticker == "VIVTL364W1" and ds[1].qtd == 100
+
+
+def test_t5_a6_sem_link_e_sem_cotacao_da_call_bloqueia():
+    ds = decidir(_t5_sem_link(None), cotacoes_t5(com_call=False), dt(2, 12, 0), CAL)
+    assert [(d.acao, d.regra_id) for d in ds] == [(Acao.ENFILEIRAR, "R6-PERNA-VINCULADA")]
+
+
+def test_t5_a6_link_para_outra_posicao_nao_libera_a_acao():
+    put = PosicaoOpcao(id="PUT1", ticker="VIVTX1", subjacente="VIVT3", tipo_opcao="PUT",
+                       posicao="VENDIDA", qtd=100, strike=34.0, vencimento=date(2026, 12, 18))
+    o = Ordem(id="T5L", tipo=TipoOrdem.STOP_LOSS, lado=Lado.VENDA, ticker="VIVT3", qtd=100,
+              gatilho=34.50, perna_vinculada_id="PUT1")
+    est = EstadoMotor(ordens=(o,), posicoes_opcao=(CALL, put))
+    ds = decidir(est, cotacoes_t5(), dt(2, 12, 0), CAL)
+    assert [(d.acao, d.motivo) for d in ds] == [(Acao.ENFILEIRAR, "perna_vinculada_nao_casa")]
+
+
+def test_t5_a6_ordem_de_compra_ou_outro_subjacente_nao_aciona_r6():
+    o = Ordem(id="T5W", tipo=TipoOrdem.STOP_LOSS, lado=Lado.VENDA, ticker="WEGE3", qtd=100,
+              gatilho=48.10)
+    est = EstadoMotor(ordens=(o,), posicoes_opcao=(CALL,))
+    cs = {"WEGE3": cot("WEGE3", 48.00, dt(2, 11, 59))}
+    [d] = decidir(est, cs, dt(2, 12, 0), CAL)
+    assert d.acao is Acao.EXECUTAR and d.grupo is None
+
+
 # ------------------------------------------------------------ T4 (R7, vencimento)
 
 O_T4 = Ordem(id="T4", tipo=TipoOrdem.VENCIMENTO, lado=Lado.COMPRA, ticker="VIVTL364W1",

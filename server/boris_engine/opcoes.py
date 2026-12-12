@@ -47,26 +47,47 @@ class ResultadoVencimento:
     preco_referencia: float | None = None
 
 
-def avaliar_perna_vinculada(ordem: Ordem, pos: PosicaoOpcao | None,
-                            cot_opcao: Cotacao | None, agora: datetime, *,
-                            max_idade_s: int,
-                            inicio_continuo: datetime | None) -> ResultadoPerna:
-    """R6: venda da ação com CALL vendida sobre ela exige recompra da call na
-    MESMA decisão, com cotação válida (R1) da call; senão bloqueia a ação.
-    Nunca devolve "uma perna só"."""
-    if ordem.perna_vinculada_id is None or ordem.lado is not Lado.VENDA:
-        return ResultadoPerna(False)
-    if pos is None:
-        return ResultadoPerna(True, "perna_vinculada_ausente")
-    if not (pos.tipo_opcao == "CALL" and pos.posicao == "VENDIDA"
-            and pos.subjacente == ordem.ticker):
-        return ResultadoPerna(False)
+def calls_vendidas_abertas(posicoes, ticker: str, dia) -> tuple[PosicaoOpcao, ...]:
+    """A6: toda CALL VENDIDA não vencida (`vencimento >= dia`) sobre `ticker`,
+    com ou sem vínculo explícito na ordem. É a cobertura da ação: o prompt
+    condiciona a R6 à EXISTÊNCIA da call vendida aberta, não ao link."""
+    return tuple(sorted(
+        (p for p in posicoes if p.tipo_opcao == "CALL" and p.posicao == "VENDIDA"
+         and p.subjacente == ticker and p.vencimento >= dia),
+        key=lambda p: p.id))
+
+
+def avaliar_perna_coberta(pos: PosicaoOpcao, cot_opcao: Cotacao | None, agora: datetime, *,
+                          max_idade_s: int,
+                          inicio_continuo: datetime | None) -> ResultadoPerna:
+    """Recompra da call coberta exige cotação VÁLIDA (R1) da call; senão
+    bloqueia a ação. Nunca devolve "uma perna só"."""
     if cot_opcao is None:
         return ResultadoPerna(True, "perna_vinculada_sem_cotacao_valida:sem_cotacao")
     ok, motivo = avaliar_frescor(cot_opcao, agora, max_idade_s, inicio_continuo=inicio_continuo)
     if not ok:
         return ResultadoPerna(True, f"perna_vinculada_sem_cotacao_valida:{motivo}")
     return ResultadoPerna(True, None, round(cot_opcao.preco, 2))
+
+
+def avaliar_perna_vinculada(ordem: Ordem, pos: PosicaoOpcao | None,
+                            cot_opcao: Cotacao | None, agora: datetime, *,
+                            max_idade_s: int,
+                            inicio_continuo: datetime | None) -> ResultadoPerna:
+    """R6 pelo link explícito `perna_vinculada_id`: venda da ação com CALL
+    vendida sobre ela exige recompra da call na MESMA decisão, com cotação
+    válida (R1) da call; senão bloqueia a ação. Link para posição inexistente
+    ou que NÃO casa (put, comprada, outro subjacente) também bloqueia (A6,
+    fail-closed). A descoberta SEM link é `calls_vendidas_abertas` (decidir)."""
+    if ordem.perna_vinculada_id is None or ordem.lado is not Lado.VENDA:
+        return ResultadoPerna(False)
+    if pos is None:
+        return ResultadoPerna(True, "perna_vinculada_ausente")
+    if not (pos.tipo_opcao == "CALL" and pos.posicao == "VENDIDA"
+            and pos.subjacente == ordem.ticker):
+        return ResultadoPerna(True, "perna_vinculada_nao_casa")
+    return avaliar_perna_coberta(pos, cot_opcao, agora, max_idade_s=max_idade_s,
+                                 inicio_continuo=inicio_continuo)
 
 
 def avaliar_vencimento(ordem: Ordem, pos: PosicaoOpcao | None,

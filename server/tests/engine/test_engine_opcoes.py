@@ -47,13 +47,33 @@ def test_perna_ok_devolve_preco_da_call():
 @pytest.mark.parametrize("o,p", [
     (stop(perna=None), pos()),                       # sem vínculo
     (stop(lado=Lado.COMPRA), pos()),                 # só venda da ação
-    (stop(), pos(tipo="PUT")),                       # put não é descoberta de ação
-    (stop(), pos(posicao="COMPRADA")),               # call comprada não obriga recompra
-    (stop(ticker="WEGE3"), pos()),                   # outro subjacente
 ])
 def test_link_irrelevante_nao_aplica(o, p):
     r = avaliar_perna_vinculada(o, p, FRESCA, AGORA, max_idade_s=900, inicio_continuo=INICIO)
     assert r.aplica is False and r.bloqueio_motivo is None and r.preco_recompra is None
+
+
+@pytest.mark.parametrize("o,p", [
+    (stop(), pos(tipo="PUT")),                       # put não cobre a ação
+    (stop(), pos(posicao="COMPRADA")),               # call comprada não cobre
+    (stop(ticker="WEGE3"), pos()),                   # outro subjacente
+])
+def test_a6_link_que_nao_casa_bloqueia(o, p):
+    # NOTA (revisão A6): antes estes casos "liberavam" a ordem (fail-open),
+    # enquanto link para posição inexistente bloqueava. Agora ambos bloqueiam.
+    r = avaliar_perna_vinculada(o, p, FRESCA, AGORA, max_idade_s=900, inicio_continuo=INICIO)
+    assert (r.aplica, r.bloqueio_motivo) == (True, "perna_vinculada_nao_casa")
+
+
+def test_a6_calls_vendidas_abertas_ignora_link_put_vencida_e_outro_subjacente():
+    from boris_engine.opcoes import calls_vendidas_abertas
+    ps = (pos(venc=date(2026, 12, 18)),
+          PosicaoOpcao("P2", "VIVTX364", "VIVT3", "PUT", "VENDIDA", 100, 36.4, date(2026, 12, 18)),
+          PosicaoOpcao("P3", "VIVTL1", "VIVT3", "CALL", "COMPRADA", 100, 36.4, date(2026, 12, 18)),
+          PosicaoOpcao("P4", "WEGEL1", "WEGE3", "CALL", "VENDIDA", 100, 48.0, date(2026, 12, 18)),
+          PosicaoOpcao("P5", "VIVTL0", "VIVT3", "CALL", "VENDIDA", 100, 35.0, date(2026, 12, 4)))
+    r = calls_vendidas_abertas(ps, "VIVT3", date(2026, 12, 7))
+    assert [p.id for p in r] == ["P1"]
 
 
 def test_vinculo_sem_posicao_bloqueia():

@@ -38,7 +38,8 @@ from .regras import (
 from .idempotencia import chave_idempotencia
 from .decidir import decidir
 from .opcoes import (
-    ResultadoPerna, ResultadoVencimento, avaliar_perna_vinculada, avaliar_vencimento,
+    ResultadoPerna, ResultadoVencimento, avaliar_perna_coberta, avaliar_perna_vinculada,
+    avaliar_vencimento, calls_vendidas_abertas,
 )
 from .watchdog import avaliar_watchdog, segundos_sem_tick, severidade_snapshot
 from .calendario import (
@@ -62,6 +63,8 @@ __all__ = [
     "ResultadoPerna",
     "ResultadoVencimento",
     "avaliar_perna_vinculada",
+    "avaliar_perna_coberta",
+    "calls_vendidas_abertas",
     "avaliar_vencimento",
     "avaliar_watchdog",
     "segundos_sem_tick",
