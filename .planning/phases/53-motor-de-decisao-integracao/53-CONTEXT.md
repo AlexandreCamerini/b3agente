@@ -6,7 +6,7 @@
 > **Nota de origem.** A sessão foi aberta com `/gsd-discuss-phase 53`, mas o
 > hook de sessão autônoma bloqueou o `AskUserQuestion` ("não pergunte; escolha
 > a opção mais conservadora e reversível e registre"). As decisões D-01..D-08
-> abaixo são a escolha conservadora de cada área em aberto, registradas também
+> (e D-09) abaixo são a escolha conservadora de cada área em aberto, registradas também
 > em `DECISIONS.md` (2026-12-12, "Fase 53, decisões provisórias"). **O Alex
 > confirma ou troca cada uma antes do `/gsd-plan-phase 53`.** As decisões
 > herdadas (seção "Travadas antes desta fase") NÃO são provisórias.
@@ -123,14 +123,46 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
 ### Insumos da cotação e persistência (PROVISÓRIA)
 - **D-08:** zero requisição nova à brapi ou ao Yahoo (orçamento de 15k/mês,
   ADR-010 decisão 3). `abertura`, `minima` e `maxima` saem dos campos que o
-  payload já traz (brapi `regularMarketOpen`, `regularMarketDayHigh/Low`;
-  `asOf` já retido desde a quick 0.5), retidos de forma aditiva nos mapeadores.
-  No fallback Yahoo, sem abertura provada → a R2 ENFILEIRA (fail-closed, A1 do
-  ADR-028). `sessao` vem de `app.pregao` sobre o `as_of`; `houve_negocio_no_dia`
+  payload já traz, retidos de forma aditiva nos mapeadores (`asOf` já retido
+  desde a quick 0.5). Evidência: `server/tests/engine/fixtures/quotes_raw/brapi_MGLU3_pos_fechamento_2026-12-11.json`
+  tem `regularMarketOpen`, `regularMarketDayHigh` e `regularMarketDayLow`; o
+  `yahoo_chart_MGLU3_pos_fechamento_2026-12-11.json` traz
+  `regularMarketDayHigh/Low` no `meta` e abertura só na série. **A confirmar
+  pelo researcher:** a captura é pós-fechamento; o valor desses campos antes do
+  1º negócio e logo após a abertura não foi medido. Sem abertura provada (A1 do
+  ADR-028), a R2 ENFILEIRA (fail-closed); no fallback Yahoo isso é o caso
+  normal. `sessao` vem de `app.pregao` sobre o `as_of`; `houve_negocio_no_dia`
   = `as_of` no pregão corrente dentro do contínuo. `candles5m` não são buscados
   nesta fase: R5 executa no 1º tick válido com `atrasada=True` e
   `hora_gatilho=None` com motivo. A série 5m truncada do Yahoo no inverno
   (17:00–17:55) leva, pela idade, a ENFILEIRAR: aceito.
+
+### Venda coberta em A1 (PROVISÓRIA)
+- **D-09:** o executor SEMPRE preenche `EstadoMotor.posicoes_opcao` com as CALLs
+  vendidas abertas e NUNCA preenche `perna_vinculada_id` nesta fase. Efeito
+  (A6 do ADR-028): em `on`, stop/alvo de ação com CALL vendida aberta sobre o
+  subjacente BLOQUEIA a saída inteira, e o usuário recebe o push
+  "lastro travado / não executado" da quick 261211-nex. Motivo: não passar as
+  opções faria o motor mandar vender a posição inteira, recriando o incidente 5
+  (call descoberta). **Trade-off para o Alex:** hoje o legado vende a parte livre
+  (`qty_livre`); com D-09 essa parte livre perde a proteção automática até a
+  Fase 3. A alternativa é estender `Ordem` para a quantidade livre e subir
+  `VERSAO_MOTOR` já nesta fase.
+- Nesta fase o `EstadoMotor` não leva ordens VENCIMENTO (A3/A4 ficam no legado):
+  o corte de H-06 só volta a importar na Fase 3.
+
+### Modo sombra: divergências esperadas e isolamento (PROVISÓRIA, parte de D-01/D-02)
+- Divergências conhecidas antes de qualquer pregão, que NÃO contam contra o
+  critério de virada da D-02 (ficam rotuladas na trilha de sombra):
+  1. Conta em Modo Operador com marcos e sem `serverEnabled` (H-01): o motor
+     decide no servidor; o legado do servidor não roda para ela.
+  2. Ação com CALL vendida aberta (D-09): o motor bloqueia; o legado vende a
+     parte livre.
+  3. Cotação que o legado aceita e o motor recusa por R2 sem abertura provada
+     (D-08).
+- A trilha de sombra NUNCA grava as chaves R8 que o modo `on` lê
+  (`chaves_executadas`): armazenamento separado. Sem isso, virar para `on` no
+  meio do pregão pularia ordens dadas como já executadas.
 
 ### Claude's Discretion
 - Forma da persistência: tabela aditiva `execucoes` com UNIQUE
@@ -161,7 +193,7 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
 - `.planning/phases/52-motor-de-decisao-nucleo-puro/52-CONTEXT.md` — D-01..D-16 da Fase 1
 
 ### Decisões do dono
-- `DECISIONS.md` — 2026-12-12 "Motor de Decisão: decisões do dono antes da Fase 2" (H-01..H-07) e "Fase 53, decisões provisórias" (D-01..D-08)
+- `DECISIONS.md` — 2026-12-12 "Motor de Decisão: decisões do dono antes da Fase 2" (H-01..H-07) e "Fase 53, decisões provisórias" (D-01..D-09)
 - `docs/adr/016-qualidade-do-sinal-do-motor-de-setups.md` (trailing, Adendo 8 "Proposto") — semântica do trailing que fica no app (D-05)
 - `docs/adr/010-planos-e-cap-gratuito.md` decisão 3 — orçamento da brapi (D-08)
 - `docs/adr/001-fonte-de-dados-intraday.md`, `docs/adr/008-fonte-de-cotacoes-selecionavel.md`, `docs/adr/020-centralizacao-de-dados-no-mydata.md` — fontes de dados; nada de fonte paralela

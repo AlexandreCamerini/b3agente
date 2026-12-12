@@ -49,6 +49,14 @@
 | Só campos já presentes no payload; sem candles 5m | Zero requisição nova; R2 enfileira sem abertura provada | ✓ |
 | Buscar candles 5m por ticker no tick | Melhora R2/R5, custa orçamento | |
 
+## Venda coberta em A1 (levantada na revisão)
+
+| Option | Description | Selected |
+|--------|-------------|----------|
+| Passar CALLs vendidas, sem link: R6 bloqueia a saída inteira | Sem call descoberta; parte livre sem proteção até a Fase 3 | ✓ |
+| Não passar CALLs | Motor venderia a posição inteira: incidente 5 | |
+| Estender `Ordem` à quantidade livre | Mantém a proteção da parte livre; bump de `VERSAO_MOTOR` | |
+
 ## Claude's Discretion
 
 Forma da tabela `execucoes` e da trilha de sombra; reuso do push "não executado"; cancelamento de saídas irmãs; nome e local do módulo executor.
