@@ -282,3 +282,27 @@ def test_get_stored_recusa_o_vencido_e_serve_o_valido():
             "o bruto continua acessível (a herança escreve nele)"
     finally:
         os.environ.pop("B3_SCAN_UNIVERSE", None)
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-12 (quick 261212-men, CONSUMIDORES-02): a consolidação da vela diária
+# deriva da grade do dia (fim do call + 60 min): 18:00 no verão, 19:00 no
+# inverno americano (call até 18:00). Antes era 18 fixo — no inverno a leitura
+# provisória das 18:02 (sem leilão de fechamento, Yahoo ~15 min atrasado) era
+# gravada com scanAt posterior ao "fechamento" e servida o fim de semana todo.
+# ---------------------------------------------------------------------------
+
+def test_consolidacao_da_vela_diaria_segue_a_grade_do_dia():
+    verao = datetime(2026, 8, 7, 20, 0, tzinfo=BRT)       # sexta, verão
+    assert radar_daily.ultimo_fechamento(verao) == datetime(2026, 8, 7, 18, 0, tzinfo=BRT)
+    inverno = datetime(2026, 12, 18, 20, 0, tzinfo=BRT)   # sexta, inverno
+    assert radar_daily.ultimo_fechamento(inverno) == datetime(2026, 12, 18, 19, 0, tzinfo=BRT)
+
+
+def test_leitura_provisoria_das_18h02_no_inverno_vence_no_fim_de_semana():
+    scan = datetime(2026, 12, 18, 18, 2, tzinfo=BRT)      # candle ainda provisório
+    domingo = datetime(2026, 12, 20, 12, 0, tzinfo=BRT)
+    assert radar_daily.esta_vencida(scan.isoformat(), now=domingo) is True
+    # já a leitura das 19:05 (consolidada) segue válida no fim de semana
+    ok = datetime(2026, 12, 18, 19, 5, tzinfo=BRT)
+    assert radar_daily.esta_vencida(ok.isoformat(), now=domingo) is False
