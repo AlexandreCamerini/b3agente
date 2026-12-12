@@ -2,14 +2,14 @@
 
 Ordem de avaliação, por ordem (em ordem crescente de `ordem.id`):
 
+  R8 dedupe   (primeiro, revisão A15) chave sha256 de (ordem, pregão BRT,
+              regra) já gravada em `estado.chaves_executadas` vira NADA;
   R1 portão   cotação fresca, do contínuo, e o calendário concorda que o
               `relogio` está em CONTINUO; senão ENFILEIRAR (fail-closed);
   R2 gap      ordem armada ANTES da abertura do dia: stop atravessado executa
               na abertura real; alvo no limite;
   R3 contínuo ordem criada durante o pregão (ou R2 "não se aplica"): pior caso
-              permitido pelo último negócio;
-  R8 dedupe   chave sha256 de (ordem, pregão BRT, regra); chave já gravada em
-              `estado.chaves_executadas` vira NADA.
+              permitido pelo último negócio.
 
 Por que R2 vem antes da R3 (T1, RENT3 11/12/2026): o primeiro tick válido do
 dia pode chegar com último 27,80 depois de a abertura real ter sido 27,89; a
@@ -147,6 +147,15 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
             saida.extend(_decidir_vencimento(o, estado, cotacoes, agora, calendario,
                                              corte_vencimento))
             continue
+        # R8 ANTES do portão R1 (revisão A15): ordem já executada hoje nunca
+        # volta como "na fila" por cotação velha ou fora do contínuo.
+        ja = next((k for k in (chave_idempotencia(o.id, dia, rid) for rid in _REGRAS_EXECUTAVEIS)
+                   if k in estado.chaves_executadas), None)
+        if ja is not None:
+            saida.append(Decisao(o.id, Acao.NADA, R8_IDEMPOTENCIA, "ja_executada",
+                                 chave_idempotencia=ja))
+            continue
+
         c = cotacoes.get(o.ticker)
         if c is None:
             saida.append(Decisao(o.id, Acao.ENFILEIRAR, R1_FRESCOR, "sem_cotacao"))
@@ -158,13 +167,6 @@ def decidir(estado: EstadoMotor, cotacoes: Mapping[str, Cotacao], relogio: datet
         if not no_continuo:
             saida.append(Decisao(o.id, Acao.ENFILEIRAR, R1_FRESCOR,
                                  "fora_do_pregao_pelo_calendario"))
-            continue
-
-        ja = next((k for k in (chave_idempotencia(o.id, dia, rid) for rid in _REGRAS_EXECUTAVEIS)
-                   if k in estado.chaves_executadas), None)
-        if ja is not None:
-            saida.append(Decisao(o.id, Acao.NADA, R8_IDEMPOTENCIA, "ja_executada",
-                                 chave_idempotencia=ja))
             continue
 
         armada_antes = inicio is not None and (o.criada_em is None or o.criada_em < inicio)

@@ -174,3 +174,20 @@ def test_toda_decisao_tem_versao_do_motor():
                  dt(11, 10, 12), CAL)
     assert len(ds) == 3 and all(d.versao_motor == VERSAO_MOTOR for d in ds)
     assert all(d.execucao is None or d.execucao.versao_motor == VERSAO_MOTOR for d in ds)
+
+
+def test_a15_dedupe_vem_antes_do_portao_r1():
+    """Revisão A15: ordem já executada hoje não volta como 'na fila' (ENFILEIRAR
+    R1) quando a cotação do tick seguinte está velha ou o pregão não é contínuo:
+    é NADA R8, para o executor não reexibi-la como pendente."""
+    o = ordem(criada_em=dt(9, 15, 0))
+    k = chave_idempotencia("O1", date(2026, 12, 11), "R2-GAP-ABERTURA")
+    velha = cot(27.80, dt(11, 10, 12), abertura=27.89)
+    [d] = decidir(estado(o, chaves={k}), {"RENT3": velha}, dt(11, 10, 40), CAL)
+    assert (d.acao, d.regra_id, d.motivo) == (Acao.NADA, "R8-IDEMPOTENCIA", "ja_executada")
+    assert d.chave_idempotencia == k
+    # sem cotação nenhuma, ou fora do contínuo, o resultado é o mesmo
+    [d] = decidir(estado(o, chaves={k}), {}, dt(11, 10, 40), CAL)
+    assert d.regra_id == "R8-IDEMPOTENCIA"
+    [d] = decidir(estado(o, chaves={k}), {"RENT3": velha}, dt(11, 18, 30), CAL)
+    assert d.regra_id == "R8-IDEMPOTENCIA"
