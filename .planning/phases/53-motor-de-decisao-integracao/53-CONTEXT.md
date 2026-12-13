@@ -406,6 +406,25 @@ Warnings abertos, que o plano corrige depois da escolha:
 - o grep do critério de aceite do 53-05 é falso por construção;
 - falta `conftest.py` no `files_modified` do 53-10.
 
+Confirmação da regra provisória da D-13 (2026-12-13): resposta literal do Alex no chat: "A", à pergunta "Confirma a regra provisória da D-13 (itens 1-6) com a leitura A ou B para o piso de armação?"); itens 1 a 6, item 4 revisado com a leitura (A) literal: no tick de nascimento do marcador não há piso, e o piso do 1º tick do laço vale só para ticker que o laço não observava; inclui o piso de rearme no tick de nascimento.
+
+**Pendência aberta (2026-12-13, depois da confirmação): regra fora do laço.**
+O texto da pergunta está no 53-05-PLAN, pré-condição 2. A resposta vira a linha
+"Confirmação da regra fora do laço da D-13 (AAAA-MM-DD): ...", e os planos
+53-05, 53-09 e 53-10 exigem essa linha antes de rodar.
+
+Na mesma pergunta vão dois avisos para ciência:
+- Se a 1ª cotação válida chega sem prova de abertura, o tick de nascimento do
+  marcador se consome e o gap legítimo se perde no pregão; sobra só a R3. Isso
+  depende da medição D-08, item 9(c).
+- A sombra diverge do on na trajetória da marca em três casos:
+  - recusa da política com C;
+  - conta H-01 em sombra;
+  - `/api/cycle` em sombra × `_CYCLE_BUSY`.
+
+  Os planos classificam essas divergências como `divergencia_conhecida_marca`
+  depois da resposta.
+
 Efeito: o item 4 é troca e por isso o plano 53-13 encerra com "gate com troca —
 replanejar". Os planos afetados pela D-13 (53-05, 53-06, 53-11 e o que mais
 depender da regra) são replanejados antes da onda 2. O item 10 → (a) não para a

@@ -176,3 +176,13 @@ Invariante na fronteira do executor:
   `stopCriadaEm`/`alvoCriadaEm` na carteira.
 - O item 6 fica restrito à escrita da marca (estado `pendente`/`lado_errado`)
   pela guarda legada em `off`/`sombra`. Não há escrita de carimbo.
+
+**Confirmação, 2026-12-13:** o Alex confirmou os itens 1 a 6 e escolheu a
+leitura (A) literal do item 4 revisado (resposta: "A"). No tick em que nasce o
+marcador do ticker não há piso, então a R2 e o caso legítimo (item 3) saem no
+1º tick válido do ticker. O piso do 1º tick do laço vale só para ticker que o
+laço não observava, como o de uma conta inelegível até então. Para isso o
+executor guarda, em estado de processo, os tickers que observou. Também entra
+o piso de rearme no tick de nascimento: no `limpar_rearme`, a Ordem do mesmo
+tick usa max(carimbo, piso, `as_of` da cotação que limpou), só em memória.
+Deixam de ser provisórias.

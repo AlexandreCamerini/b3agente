@@ -3,7 +3,7 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Estruturas de opções na carteira
 status: milestone_v2_0_fases_fechadas
-stopped_at: 'Fase 53 PLANEJADA e replanejada pós-gate (2026-12-13). Gate 53-13 respondido em 2026-12-12. Revisão adversarial achou venda retroativa no gap; regra provisória da D-13 (itens 1-6 + item 4 revisado, piso de armação) em DECISIONS.md. BLOQUEADO: 53-04/05/09 só executam após a linha de confirmação do Alex no 53-CONTEXT.md. Nada vai ao ar antes do fim do pregão de 14/12.'
+stopped_at: 'Fase 53: Alex confirmou a D-13 com a leitura (A) em 2026-12-13; planos ajustados. Ondas 1-2 (53-01..04) livres. 53-05/09/10 BLOQUEADOS até a confirmação da regra fora do laço (pergunta no 53-05-PLAN, pré-condição 2). Nada vai ao ar antes do fim do pregão de 14/12.'
 last_updated: 2026-12-13T01:00:00.000Z
 last_activity: 2026-10-02 -- Fase 46 fechada com ressalvas (phase.complete; checkpoint do iPhone aprovado com ressalvas); Fase 46.1 aberta no ROADMAP. | antes, em 2026-10-01 — Fase 46 em execução — onda 7/7: 46-08 tarefa 1 feita (guardiões transversais), cores da quick 261001-0or revertidas (deddf454, d8ab3b92) e paleta do design v6 reaplicada só no card (fe6dba75, 2c78e563, `cartaoV6Cores.js`); suíte verde; plano de correção 46-09..46-12 (gap closure do UAT no iPhone: G-01..G-06, card fechado) criado e aprovado pelo plan-checker; gap closure em execução: ondas 1-3/3 em código (46-09..46-12 tarefa 1; régua ancorada), suíte canônica verde (3211 pytest); AGUARDANDO checkpoint humano do Alex no iPhone (46-12 tarefa 2: G-01..G-06 + passos do 46-08); depois code review, verificação e phase.complete; checkpoint humano do 46-08 será repetido no 46-12; depois verificação, code review e fechamento da fase
 progress:
