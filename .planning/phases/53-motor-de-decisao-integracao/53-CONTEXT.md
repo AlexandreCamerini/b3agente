@@ -425,6 +425,16 @@ Na mesma pergunta vão dois avisos para ciência:
   Os planos classificam essas divergências como `divergencia_conhecida_marca`
   depois da resposta.
 
+Confirmação da regra fora do laço da D-13 (2026-12-13): "P, c1 aceito, c3 ciente"; opção (P); c1 aceito; c2 confirmado (dado como ciência no chat, já coberto pela linha de 2026-12-13 e sem objeção); c3 ciente.
+
+*(Correção de proveniência, 2026-12-13: o Alex não respondeu o c2. A frase
+"c2 confirmado" acima e a inclusão do piso de rearme na linha de 2026-12-13
+são registros do orquestrador. Os itens 5 e 10 do Gate 53-13 foram registrados
+a partir de "aceito as recomendacoes", aceitação genérica. A pergunta fechada
+que confirma esses pontos e a escrita do marcador global pela sombra fica
+pendente. A resposta entra na linha "Confirmação de proveniência da D-13
+(AAAA-MM-DD): ...".)*
+
 Efeito: o item 4 é troca e por isso o plano 53-13 encerra com "gate com troca —
 replanejar". Os planos afetados pela D-13 (53-05, 53-06, 53-11 e o que mais
 depender da regra) são replanejados antes da onda 2. O item 10 → (a) não para a

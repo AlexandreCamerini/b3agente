@@ -186,3 +186,19 @@ executor guarda, em estado de processo, os tickers que observou. Também entra
 o piso de rearme no tick de nascimento: no `limpar_rearme`, a Ordem do mesmo
 tick usa max(carimbo, piso, `as_of` da cotação que limpou), só em memória.
 Deixam de ser provisórias.
+
+**Regra fora do laço, 2026-12-13.** A resposta literal do Alex foi "P, c1
+aceito, c3 ciente". Vale o seguinte:
+- **(P)** Fora do laço, o piso é o instante atual. Isso cobre a passada rápida
+  do despertar em `on` e o ciclo direto das rotas em `sombra`. Fora do laço não
+  há observação, não nasce marcador, a marca só piora e nenhuma decisão de gap
+  sai.
+- **c1 aceito.** A virada `off`→`on` no mesmo pregão, com marca limpa em `off`,
+  pode vender o gap da véspera. O runbook recomenda passar por `off`→`sombra`→`on`.
+- **c3 ciente.** Um restart com marcador persistido mantém o piso do marcador.
+  O restart sem piso só vale quando não há marcador.
+
+Custos registrados junto, sem troca de regra:
+- A 1ª cotação válida sem prova de abertura consome o tick de nascimento, e o
+  gap se perde no pregão. Depende da medição D-08.
+- Três divergências conhecidas entre `sombra` e `on` na trajetória da marca.
