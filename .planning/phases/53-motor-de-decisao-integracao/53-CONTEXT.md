@@ -1,7 +1,7 @@
 # Phase 53: Motor de Decisão — Fase 2: integração - Context
 
 **Gathered:** 2026-12-12
-**Status:** Ready for planning (D-01..D-09 confirmadas pelo Alex em 2026-12-12). D-10..D-13 e as pendências da revisão 1 (abaixo) aguardam o gate `53-13` (checkpoint da onda 1, antes de qualquer código)
+**Status:** Ready for planning. D-01..D-09 confirmadas pelo Alex em 2026-12-12. Gate 53-13 respondido em 2026-12-12: D-10, D-11, D-12 e as pendências confirmadas; D-13 TROCADA para a variante estreita com adendo (replanejar 53-05/06/11 antes da onda 2); paridade (a).
 
 > **Nota de origem.** A sessão foi aberta com `/gsd-discuss-phase 53`, mas o
 > hook de sessão autônoma bloqueou o `AskUserQuestion` ("não pergunte; escolha
@@ -267,6 +267,29 @@ Se o Alex trocar algo, a execução para e o planejamento é refeito antes da on
   comentário de exceção, sem guardião `.mjs` e sem nota no CLAUDE.md; a
   pendência fica no SUMMARY do 53-04 e em Limitações do runbook. Com isso, o
   guardião estático citado no acréscimo da revisão 2 acima só existe no ramo (a).
+
+### Gate 53-13 (2026-12-12)
+Resposta literal do Alex no chat, em 2026-12-12: "aceito as recomendacoes".
+Ela aceita as recomendações que o orquestrador apresentou item a item, na forma
+"confirmado; item 4 → estreita com adendo; item 5 → padrão; item 10 → (a)",
+com os itens 9 e 11 no padrão.
+
+1. D-10 (toast honesto em on): confirmado.
+2. D-11 (push de proteção sem serverEnabled em on): confirmado.
+3. D-12 (cadência Opção B, motorUltimoTick global, zero requisição nova): confirmado.
+4. D-13: TROCA → variante estreita com adendo. O gap só é legítimo quando o marco foi salvo ANTES do início do contínuo do pregão em que a 1ª cotação válida aparece (caso T1, stop salvo à noite). Salvo durante o contínuo sem cotação válida e com a 1ª cotação válida já do lado errado → avisa e NÃO executa, mesmo com referência do lado certo (fecha o caminho MGLU3 via cache velho). Adendo: a marca `lado_errado` não é permanente. A 1ª cotação válida do lado certo a limpa, e um cruzamento posterior é R3 legítimo. O push diz "a 1ª cotação válida depois do salvamento já estava do lado errado".
+5. H-01 × D-08: padrão, confirmado de forma explícita. No tick, contas H-01 usam só cotação de cache (peek_quote, sem rede, sem snapshot e sem catraca no tick). O ciclo completo roda no despertar. A sombra mede quantas vezes H-01 decide (contador por motivo).
+6. Aviso "Operador desligado": padrão (continua como hoje em todos os modos).
+7. A2 fora do tick das contas H-01 (Fase 3): confirmado.
+8. Delta inerte do off (lista acima): confirmado.
+9. Abertura da véspera: padrão com (a), (b) e (c). Ligar on exige a medição D-08, assinada pelo Alex, de que open/low/high são do dia nos primeiros 20 min.
+10. paridade: (a) exceção aprovada
+11. Comportamentos novos (push falha_interna, "Sinal do agente" 1×/dia para conta sem serverEnabled, aviso de marco não validado): padrão, os três incluídos.
+
+Efeito: o item 4 é troca e por isso o plano 53-13 encerra com "gate com troca —
+replanejar". Os planos afetados pela D-13 (53-05, 53-06, 53-11 e o que mais
+depender da regra) são replanejados antes da onda 2. O item 10 → (a) não para a
+execução: o 53-04 e o 53-12 seguem o ramo (a).
 
 ### Claude's Discretion
 - Forma da persistência: tabela aditiva `execucoes` com UNIQUE
