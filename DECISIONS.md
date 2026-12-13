@@ -202,3 +202,21 @@ Custos registrados junto, sem troca de regra:
 - A 1ª cotação válida sem prova de abertura consome o tick de nascimento, e o
   gap se perde no pregão. Depende da medição D-08.
 - Três divergências conhecidas entre `sombra` e `on` na trajetória da marca.
+
+**Confirmação de proveniência, 2026-12-13.** Resposta literal do Alex: "Siga c
+as recomendações", à pergunta fechada sobre quatro pontos, todos com
+recomendação "sim". Ficam confirmados:
+- c2, o piso de rearme no tick de nascimento.
+- A gravação do marcador global por ticker também em `sombra`. Isso amplia a
+  exceção do item 6 só com esse marcador e nunca toca a carteira.
+- O item 5 do gate (H-01 × D-08).
+- O item 10 (a) do gate, a exceção de paridade.
+
+**Simplificação da sombra, 2026-12-13 (orquestrador; só restringe).** A
+classificação `divergencia_conhecida_marca` sai dos planos. As divergências da
+trajetória da marca contam como `nao_explicada`, com a etiqueta informativa
+`trajetoria_marca`, e o Alex as revisa antes de virar `on`. A guarda legada da
+sombra, fora do laço, não escreve quando o resultado é `gap_legitimo`; só grava
+`lado_errado` quando é `lado_errado`, espelhando o on. Motivo: o classificador
+gerou um blocker novo em cada uma de três rodadas de revisão. Tirá-lo deixa a
+medição da virada mais conservadora e não cria regra nova.

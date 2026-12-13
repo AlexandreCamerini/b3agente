@@ -425,7 +425,32 @@ Na mesma pergunta vão dois avisos para ciência:
   Os planos classificam essas divergências como `divergencia_conhecida_marca`
   depois da resposta.
 
-Confirmação da regra fora do laço da D-13 (2026-12-13): "P, c1 aceito, c3 ciente"; opção (P); c1 aceito; c2 confirmado (dado como ciência no chat, já coberto pela linha de 2026-12-13 e sem objeção); c3 ciente.
+Confirmação da regra fora do laço da D-13 (2026-12-13): "P, c1 aceito, c3 ciente"; opção (P); c1 aceito; c2 confirmado (ver "Confirmação de proveniência da D-13 (2026-12-13)"); c3 ciente.
+
+**Simplificação da sombra (orquestrador, 2026-12-13; só restringe, sem regra
+nova).** A classificação `divergencia_conhecida_marca` sai dos planos. Em três
+rodadas de revisão, o classificador gerou blocker novo em cada uma: um caso
+inexecutável, um caso que escondia venda por gap e um TypeError que derrubava a
+sombra inteira.
+
+Como fica:
+- Toda divergência na trajetória da marca conta como `nao_explicada`.
+- Ela leva só uma etiqueta informativa, `trajetoria_marca`, que não a tira da
+  contagem.
+- O Alex revisa essas linhas à mão antes de virar `on`.
+
+As quatro divergências avisadas continuam conhecidas e documentadas no runbook.
+O custo é que a virada pode exigir revisão manual dessas linhas.
+
+Correção que fica: fora do laço, a guarda legada da sombra só grava
+`lado_errado` quando a revalidação dá `lado_errado`. Com `gap_legitimo`, ela
+não escreve, como o on.
+
+*(Esclarecimento, 2026-12-13.) No item 4 revisado, a frase "Não há mais
+regravação de `stopCriadaEm`/`alvoCriadaEm` na carteira" fala só do rearme e
+da recusa de política, os itens 2 e 4 antigos. A D-05 segue valendo: toda
+catraca (trailing, alvo dinâmico) e todo `set_position` manual que muda o
+marco regravam `criada_em`.*
 
 *(Correção de proveniência, 2026-12-13: o Alex não respondeu o c2. A frase
 "c2 confirmado" acima e a inclusão do piso de rearme na linha de 2026-12-13
@@ -434,6 +459,8 @@ a partir de "aceito as recomendacoes", aceitação genérica. A pergunta fechada
 que confirma esses pontos e a escrita do marcador global pela sombra fica
 pendente. A resposta entra na linha "Confirmação de proveniência da D-13
 (AAAA-MM-DD): ...".)*
+
+Confirmação de proveniência da D-13 (2026-12-13): "Siga c as recomendações" (resposta literal do Alex à pergunta "Confirmas os quatro pontos (c2, marcador na sombra, item 5 e item 10 opção (a)) como recomendados, sim ou não em cada um?", com recomendação sim nos quatro); c2 sim (piso de rearme no tick de nascimento); marcador global por ticker gravado em sombra sim (amplia o item 6 só com o marcador global, nunca carteira); item 5 sim; item 10 (a) sim.
 
 Efeito: o item 4 é troca e por isso o plano 53-13 encerra com "gate com troca —
 replanejar". Os planos afetados pela D-13 (53-05, 53-06, 53-11 e o que mais
