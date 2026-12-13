@@ -1,7 +1,7 @@
 # Phase 53: Motor de Decisão — Fase 2: integração - Context
 
 **Gathered:** 2026-12-12
-**Status:** Ready for planning (D-01..D-09 confirmadas pelo Alex em 2026-12-12)
+**Status:** Ready for planning (D-01..D-09 confirmadas pelo Alex em 2026-12-12). D-10..D-13 e as pendências da revisão 1 (abaixo) aguardam o gate `53-13` (checkpoint da onda 1, antes de qualquer código)
 
 > **Nota de origem.** A sessão foi aberta com `/gsd-discuss-phase 53`, mas o
 > hook de sessão autônoma bloqueou o `AskUserQuestion` ("não pergunte; escolha
@@ -163,6 +163,110 @@ Fonte: `DECISIONS.md` 2026-12-12 e ADR-028 §7/§7.1.
 - A trilha de sombra NUNCA grava as chaves R8 que o modo `on` lê
   (`chaves_executadas`): armazenamento separado. Sem isso, virar para `on` no
   meio do pregão pularia ordens dadas como já executadas.
+
+### Decisões provisórias do planejamento (2026-12-12, a confirmar pelo Alex)
+Abertas pela pesquisa (`53-RESEARCH.md`, Open Questions 1–4). O orquestrador do
+`/gsd-plan-phase 53` escolheu a opção conservadora e reversível de cada uma; o
+planejamento segue com elas, e o Alex confirma ou troca antes do execute.
+**Revisão 1 (2026-12-12, plan-checker):** a confirmação acontece no plano
+`53-13` (checkpoint:decision, onda 1); todas as ondas de código dependem dele.
+Se o Alex trocar algo, a execução para e o planejamento é refeito antes da onda 2.
+- **D-10 (OQ1, toast em `on`):** com `on`, `/api/cycle` e `run-now` devolvem,
+  além de `acordado: true`, os campos aditivos `cicloEmAndamento: true` e
+  `mensagem` honesta (ex.: "Proteções conferidas pelo servidor em instantes."),
+  que o front JÁ trata (`App.jsx` ~10865, `persistence.js` ~2229). Sem mudança
+  de front; o toast deixa de dizer "Ciclo executado." quando nada executou
+  (princípio 9).
+- **D-11 (OQ2, push sem `serverEnabled`):** com `on`, o push de proteção
+  barrada/não executada (funil `naoExecutado`, quick 261211-nex) sai também
+  para contas em Modo Operador com marcos e sem `serverEnabled`, consequência
+  direta da H-01. Com `off`/`sombra`, funil de hoje.
+- **D-12 (OQ3, cadência de A1):** Opção B. A1 roda na cadência `intervalMin`
+  de hoje (sem tick extra, zero requisição nova, D-08/ADR-010);
+  `ultimo_tick_em` passado a `decidir` é a vivacidade GLOBAL do laço,
+  persistida, nunca por usuário. A fatia `agente` da brapi é medida em
+  `sombra` antes de reavaliar a Opção A (A1 a cada 300 s).
+- **D-13 (OQ4, H-03 × gap legítimo):** "stop já do lado errado" é julgado
+  contra o preço de referência do MOMENTO DO SALVAMENTO. O PUT sem cotação
+  válida grava, junto da marca "não validado", `precoRefSalvar`, `fonteRef` e
+  `refEm` (último preço conhecido no cache, mesmo velho, sem rede). No 1º
+  ciclo com cotação válida: se havia referência e ela estava do lado certo do
+  stop, um cruzamento é gap legítimo e segue a R2/R3 do motor (executa);
+  se a referência já estava do lado errado, ou não havia referência
+  nenhuma, avisa e NÃO executa (H-03 literal). Preserva a proteção do caso T1
+  (stop salvo à noite, abertura abaixo).
+  - *Revisão 1 (2026-12-12):* os planos implementam ESTE texto (literal). O
+    planejamento tinha estreitado a regra sem aval (gap legítimo só para
+    salvamento anterior ao contínuo do dia); a variante estreita vai ao gate
+    `53-13` como opção, com o argumento: stop 9,85 salvo às 11:40 com o cache
+    de MGLU3 de dias atrás a 9,90 e cotação fresca 9,75 no ciclo seguinte → pelo
+    texto literal, gap legítimo e R3 executa a 9,75 (o incidente MGLU3 por outro
+    caminho). Sem aval, vale o literal.
+  - *Adendo proposto (revisão 1, vai ao gate):* marca `lado_errado` não é
+    permanente: a 1ª cotação válida do lado certo a limpa; um cruzamento
+    posterior é R3 legítimo. Sem isso o stop fica desarmado até o usuário
+    editar. A frase do push passa a dizer "a 1ª cotação válida depois do
+    salvamento já estava do lado errado" (não afirma o que não foi medido).
+
+### Pendências da revisão 1 (2026-12-12, a confirmar no gate 53-13)
+- **H-01 × D-08 (custo de cotação das contas sem `serverEnabled`):** D-08
+  confirmada diz "zero requisição nova à brapi ou ao Yahoo". Padrão dos planos:
+  no tick, as contas H-01 usam SÓ cotação de cache (`candle_provider.peek_quote`,
+  sem rede, sem `snapshot_getter`); sem cache ou com cache velho a conta não é
+  decidida naquele tick e nada é avisado (silêncio, só obslog). No despertar
+  (app aberto, PUT, buy/sell) o ciclo completo roda como `/api/cycle` já roda
+  hoje. Em `sombra`, `sombra_somente` também é só cache. Efeito sobre H-01/D-05:
+  no tick, contas H-01 não têm catraca (trailing, gestão, alvo dinâmico: sem
+  snapshot o critério cairia no default e poderia subir o stop de vez) e, com
+  alvo dinâmico ligado, o alvo só é decidido no despertar (no tick só o stop).
+  Alternativas para o
+  Alex: (a) ampliar D-08 e buscar cotação das contas H-01 no tick com teto
+  explícito de tickers, medindo a fatia `agente` em sombra (orçamento de
+  15k/mês, ADR-010 dec. 3); (b) Opção B literal do R-03 (contas H-01 só pelo
+  despertar, nunca no tick).
+- **Aviso "Operador desligado" (`list_protecao_sem_operador`):** com cache-only
+  a proteção H-01 no tick não é garantida, então o aviso continua verdadeiro e
+  fica como hoje em todos os modos. Silenciá-lo em `on` é opção para o Alex.
+- **A2 fora do tick H-01:** `somente_protecao=True` pula também stop/alvo de
+  opção legada (A2) dessas contas no tick (D-04: A2 é Fase 3); no despertar roda
+  como hoje.
+- **Delta inerte do `off` (D-01), lista completa:** campos novos nos mapeadores
+  (open/high/low); tabelas vazias `execucoes`/`execucoes_sombra`; campos aditivos
+  de posição (`posicaoId`, `stopCriadaEm`, `alvoCriadaEm`); kv global
+  `motorUltimoTick` gravado a cada tick (nenhum caminho de `off` o lê); espera do
+  laço por `asyncio.wait_for` (em `off` ninguém acorda o evento, equivale ao
+  `sleep`); guarda de rollback no ramo legado de A1 (marco com
+  `marcoNaoValidado` pendente/lado_errado não vende; sem marca, inerte).
+- **Revisão 2 (2026-12-12), acréscimos ao delta inerte do `off`:** kv `agentLog`
+  entra no retrato do golden (53-04); guarda `_silencioso` no resumo do fim do
+  ciclo (só age com `somente_protecao=True`, que o `off` nunca usa); guardião
+  estático `web/tests/test_motor_campos_servidor.mjs` (sem mudança em `web/src`).
+- **Revisão 2: abertura da véspera (D-08 × D-02), item 9 do gate 53-13:** com
+  open/low/high do pregão anterior e carimbo de hoje, a prova A1 da R2
+  (abertura dentro de [mínima, máxima], `regras.py:102-120`) sempre passa e um
+  stop armado antes do contínuo seria vendido na abertura de ONTEM. Padrão dos
+  planos: filtro pela vela diária do pregão anterior no `candle_cache` (só
+  cache; heurístico, não age sem vela), gap do motor (não barrado por
+  política) sem rompimento visto pelo legado sempre `nao_explicada` na
+  sombra, e a medição D-08 (abertura do dia corrente nos 20 min iniciais)
+  como condição obrigatória do critério para `on`, assinada pelo Alex.
+- **Revisão 4 (2026-12-12): paridade dos campos só do servidor, item 10 do gate
+  53-13.** `store.py` (53-04) grava `posicaoId`, `stopCriadaEm`, `alvoCriadaEm`,
+  `marcoNaoValidado` (com `precoRefSalvar`/`fonteRef`/`refEm`) e
+  `regra_id`/`execucao_id` no histórico, que o `deviceStore` não produz. O
+  guardrail "Paridade obrigatória" do CLAUDE.md (campo novo entra nos DOIS
+  stores) pede decisão do Alex: (a) exceção datada — campos de motor do
+  servidor; o `deviceStore` não os produz porque não executa A1 em conta logada
+  (H-07, D-06) e só os adota pela carteira do servidor
+  (`_adotarCarteiraDoServidor`); com (a) entram o comentário de exceção em
+  `store.py`, o guardião estático `web/tests/test_motor_campos_servidor.mjs` e a
+  nota no CLAUDE.md (53-12, depois do aval); (b) espelhar como campos de leitura
+  no `deviceStore` — toca `web/src/persistence.js`, quebra a verdade H-07 dos
+  planos e exige replanejar 53-04, 53-07, 53-11 e 53-12. Padrão conservador
+  (sem aval): (a) NÃO aplicada — os campos são gravados no servidor, sem
+  comentário de exceção, sem guardião `.mjs` e sem nota no CLAUDE.md; a
+  pendência fica no SUMMARY do 53-04 e em Limitações do runbook. Com isso, o
+  guardião estático citado no acréscimo da revisão 2 acima só existe no ramo (a).
 
 ### Claude's Discretion
 - Forma da persistência: tabela aditiva `execucoes` com UNIQUE

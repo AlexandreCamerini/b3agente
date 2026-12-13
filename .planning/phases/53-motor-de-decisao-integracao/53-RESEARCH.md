@@ -629,17 +629,23 @@ CREATE TABLE IF NOT EXISTS execucoes (
 | A3 | Valor de `regularMarketOpen/DayHigh/DayLow` da brapi antes do 1º negócio e logo após a abertura é coerente com o dia corrente | Item 4 | R2 poderia executar numa abertura velha se os 3 campos viessem do dia anterior; **não medido** — medir em sombra (log, sem requisição nova) |
 | A4 | Contas reais têm `optionPositions` com o formato `side/optionType/expiration` lido de `store.py` (abrir_call_coberta) | Item 1 | mapeamento errado ⇒ motor sem a call ⇒ venda descoberta; mitigado por guarda determinística (R-04.3) |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
 1. **Toast "Ciclo executado." em `on` sem mudança de front**
    - Sabe-se: `/api/cycle` não devolve `executed`; `App.jsx:10865` só troca o texto se `mercadoFechado`/`cicloEmAndamento`.
    - Falta: aceitar a imprecisão do toast (D-06 diz "sem mudança de front") ou emprestar `cicloEmAndamento`+`mensagem`.
    - Recomendação: devolver `cicloEmAndamento: true` e `mensagem` honesta em `on`; registrar como decisão.
+   - **RESOLVED → D-10** (CONTEXT; implementada no 53-07; confirmação no gate 53-13).
 2. **Push de proteção para contas sem `serverEnabled`** (R-12): o funil só marca `naoExecutado` com `serverEnabled`; H-01 estende a proteção a essas contas. Recomendar liberar o push no ramo `on`.
+   - **RESOLVED → D-11** (CONTEXT; 53-09; confirmação no gate 53-13).
 3. **Cadência de A1, `ultimo_tick_em` e orçamento da brapi** (R-03): A (a cada 300 s) custa ~20 mil requisições/mês com T=10 tickers (orçamento do app inteiro: 15 mil); B (manter `intervalMin`, `ultimo_tick_em` global) é o padrão conservador e perde só a marcação `atrasada` de execuções até `intervalMin` tardias. Decidir com o Alex; medir a fatia `agente` em `sombra`.
+   - **RESOLVED → D-12** (Opção B; 53-05/53-10) + pendência H-01 × D-08 (cotação só de cache no tick) no gate 53-13.
 4. **Critério discriminante da H-03 × gap** (R-10).
+   - **RESOLVED → D-13** (texto literal do CONTEXT; 53-05; variante estreita só com aval no gate 53-13).
 5. **D-09: parte livre sem proteção até a Fase 3** (trade-off já aceito pelo Alex; nenhum achado novo o reabre, mas a guarda `qty_livre` do R-04.3 o implementa de forma determinística).
+   - **RESOLVED → D-09** (confirmada pelo Alex; guarda `qty_livre` no 53-05 e no 53-06).
 6. **Tipo da `Ordem` de stop** (`STOP_LOSS` × `TRAILING`): regras idênticas em `regras.py`; recomendar `STOP_LOSS`/`ALVO` apenas, rótulos refinados na Fase 4.
+   - **RESOLVED → STOP_LOSS e ALVO** (53-05 `montar_ordens`; rótulos refinados na Fase 4).
 
 ## Environment Availability
 
