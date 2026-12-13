@@ -81,3 +81,98 @@ Origem: `/gsd-discuss-phase 53`. O hook de sessão autônoma bloqueou as pergunt
 9. **Sombra:** divergências esperadas (conta sem `serverEnabled`, ação com CALL vendida, R2 sem abertura provada) ficam rotuladas e não contam para a virada; a trilha de sombra nunca grava as chaves R8 que o modo `on` lê.
 
 **Confirmação, 2026-12-12:** o Alex aceitou D-01..D-09 sem troca ("Confirmo todas"), incluindo o trade-off da D-09 (parte livre de ação com CALL vendida sem proteção automática até a Fase 3). Deixam de ser provisórias.
+
+## 2026-12-12 — Fase 53: regra da D-13 depois do gate 53-13 (provisória)
+
+Origem: `/gsd-plan-phase 53`, revisão pós-gate. A revisão adversarial achou dois
+pontos depois que o Alex respondeu o gate ("aceito as recomendacoes"). O hook de
+sessão autônoma bloqueou a pergunta, então foi escolhida a opção mais
+conservadora e reversível (só planejamento, nenhum código). **Provisória: o
+Alex confirma ou troca no chat antes da onda 2.** Detalhes em
+`.planning/phases/53-motor-de-decisao-integracao/53-CONTEXT.md`, bloco "Gate
+53-13", subseção "Esclarecimento do item 4".
+
+1. **Composição da variante estreita.** Um marco salvo sem cotação válida, cuja
+   1ª cotação válida já vem cruzada, só conta como gap legítimo (R2 ou gap
+   tardio do motor) se valerem três condições:
+   - (i) foi salvo antes do início do contínuo daquele pregão;
+   - (ii) havia preço de referência no salvamento;
+   - (iii) essa referência estava do lado certo.
+
+   Qualquer outro caso avisa e não executa. Motivo: a leitura "só pelo
+   instante" faria um stop digitado errado à noite (referência já abaixo)
+   vender na abertura; em `off` esse PUT dá 400. A composição só reduz
+   execuções, nunca cria execução nova. Alternativa: só a condição (i).
+2. **Rearme sem venda retroativa.** Quando a marca é limpa por uma cotação
+   válida do lado certo, a vigência do gatilho (`stopCriadaEm`/`alvoCriadaEm`)
+   é regravada com o instante dessa cotação. Exceção: a marca pendente que
+   satisfaz (i)+(ii)+(iii). Assim o motor não trata o marco como armado antes
+   da abertura e não vende no preço de abertura com o mercado já do lado
+   certo. Só um cruzamento posterior executa. Bug reproduzido no motor: stop
+   28,00, abertura 27,89 e último 28,10 venderiam a 27,89.
+3. **Caso legítimo com volta.** Stop salvo à noite, referência do lado certo,
+   abertura cruzando o stop e 1ª cotação válida já de volta ao lado certo: o
+   motor vende no gap de abertura (R2), a semântica de stop real e a do teste
+   T1 da Fase 52. Alternativa: só rearmar, sem vender.
+4. **Gap consumido por recusa da política.** Uma decisão de gap (R2 ou gap
+   tardio a mercado) recusada por motivo não transitório tem a vigência do
+   gatilho regravada com o `as_of` da cotação dessa decisão. Os motivos não
+   transitórios são: modo sinalizar ou Modo Estudo, teto diário, teto por
+   operação, lastro e R6. Daí em diante, só um cruzamento posterior executa.
+   Vale também para a 1ª Ordem montada depois que o lastro libera: o carimbo
+   é o `as_of` da 1ª cotação válida sem bloqueio. Recusa transitória
+   (transação alheia, banco ocupado) mantém o carimbo, porque é a mesma
+   decisão atrasada. Motivo: sem isso, o motor venderia horas depois no preço
+   da abertura antiga com o mercado acima do stop. Reproduzido: 27,60 às
+   14:00 com o mercado a 29,00. O motor (boris_engine) não muda (H-08).
+5. **Idade da referência.** A condição (ii) só vale se `refEm` não for
+   anterior ao início do contínuo do último pregão encerrado antes do
+   salvamento. Referência mais velha conta como "sem referência" e o caso
+   vira lado_errado. Motivo: um cache de dias atrás do lado certo não prova
+   que o stop estava armado do lado certo do último fechamento.
+6. **Exceção à D-01 (sombra/off).** Com marca "não validado" presente, a
+   guarda do ramo legado de A1 grava a marca e, no rearme, também a vigência
+   do gatilho do marco limpo. Isso vale em `off` e em `sombra`, só em posição
+   com marca, e nunca toca caixa, quantidade nem `history`. Motivo: sem a
+   guarda, o legado venderia o marco não validado e uma volta para `on`
+   encontraria um carimbo velho. Amplia a regra "sombra nunca toca carteira".
+   Alternativa: bloquear a volta `off`→`on` enquanto houver marca e
+   replanejar a guarda.
+
+**Confirmação:** quando o Alex responder no chat, o orquestrador acrescenta ao
+53-CONTEXT.md, no fim do bloco "Situação", a linha "Confirmação da regra
+provisória da D-13 (AAAA-MM-DD): <frase literal do Alex>; itens 1 a 6".
+Antes dela, os planos 53-04, 53-05 e 53-09 não executam.
+
+**Item 4 (revisado, 2026-12-13): piso de armação.** Este item substitui o
+mecanismo dos itens 2 e 4. Os dois só tapavam, cada um, um caminho da mesma
+classe de bug. Nas rodadas de revisão apareceram outros caminhos dessa classe:
+a conta que passa a ser elegível no meio do pregão (Estudo→Operador às 14:00)
+e a call coberta encerrada. O texto antigo dos itens fica preservado acima.
+
+Invariante na fronteira do executor:
+- O executor passa ao `decidir` o
+  `criada_em_efetivo = max(carimbo gravado, piso)`. O `ordem_id` continua
+  derivado do carimbo gravado.
+- Definição do piso:
+  - É o `as_of` da 1ª cotação válida no contínuo que o laço viu para aquele
+    ticker naquele pregão. A gravação é global por ticker e por pregão, nunca
+    por conta.
+  - Sem esse marcador, o piso é o instante do 1º tick do laço no contínuo
+    daquele pregão, desde que esse tick seja anterior ao tick atual.
+  - Uma decisão de gap (R2 ou gap tardio a mercado) só pode sair no próprio
+    tick em que o marcador do ticker foi criado. Nesse tick, o piso ainda não
+    se aplica.
+- Efeito: depois do 1º tick válido, o marco passa a valer como armado no
+  pregão, e só um cruzamento posterior executa (R3).
+  - Isso fecha estes casos: rearme, recusa da política, lastro liberado, conta
+    que vira elegível tarde e R5-ATRASO.
+  - Isso preserva o caso legítimo (item 3) e o laço parado. Se o processo
+    reinicia, o 1º tick dele é o atual, então não há piso e o gap da Fase 52
+    segue valendo.
+- Custo aceito: uma recusa transitória (banco ocupado) no 1º tick perde a venda
+  por gap. A posição fica protegida pela R3 no cruzamento seguinte.
+- O item 2 (rearme) passa a ser consequência do piso. Não há mais regravação de
+  `stopCriadaEm`/`alvoCriadaEm` na carteira.
+- O item 6 fica restrito à escrita da marca (estado `pendente`/`lado_errado`)
+  pela guarda legada em `off`/`sombra`. Não há escrita de carimbo.

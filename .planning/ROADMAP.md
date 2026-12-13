@@ -656,6 +656,7 @@ Plans:
 **Depends on:** Phase 52 (PR #79, `boris_engine` 1.1.0 em main 2205f008); quick 261212-men (PR #78, grade B3 por data)
 **Decisões herdadas:** `DECISIONS.md` (2026-12-12, "Motor de Decisão: decisões do dono antes da Fase 2"); `docs/adr/028-semantica-de-ordens.md` §4.1, §4.5, §4.6, §6, §7, §7.1; recon em `.planning/phases/52-motor-de-decisao-nucleo-puro/52-PLANO-FASE0.md` §2–§5
 **Decisões da fase:** `.planning/phases/53-motor-de-decisao-integracao/53-CONTEXT.md`
+**Requirements:** H-01, H-02, H-03, H-04, H-05, H-06, H-07, H-08, D-01, D-02, D-03, D-04, D-05, D-06, D-07, D-08, D-09, D-10, D-11, D-12, D-13 (H-* = decisões do dono em `DECISIONS.md` 2026-12-12; D-* = `53-CONTEXT.md`, D-13 na variante estreita do Gate 53-13 item 4)
 **Plans:** 13 plans (6 ondas; 53-13 é o gate de decisões do Alex antes de qualquer código)
 
 Plans:

@@ -186,6 +186,7 @@ Se o Alex trocar algo, a execução para e o planejamento é refeito antes da on
   `ultimo_tick_em` passado a `decidir` é a vivacidade GLOBAL do laço,
   persistida, nunca por usuário. A fatia `agente` da brapi é medida em
   `sombra` antes de reavaliar a Opção A (A1 a cada 300 s).
+- *(2026-12-12: SUPERADO pelo Gate 53-13 item 4 e pelo esclarecimento logo após o gate; vale a regra do 53-05. Texto da época preservado abaixo.)*
 - **D-13 (OQ4, H-03 × gap legítimo):** "stop já do lado errado" é julgado
   contra o preço de referência do MOMENTO DO SALVAMENTO. O PUT sem cotação
   válida grava, junto da marca "não validado", `precoRefSalvar`, `fonteRef` e
@@ -285,6 +286,125 @@ com os itens 9 e 11 no padrão.
 9. Abertura da véspera: padrão com (a), (b) e (c). Ligar on exige a medição D-08, assinada pelo Alex, de que open/low/high são do dia nos primeiros 20 min.
 10. paridade: (a) exceção aprovada
 11. Comportamentos novos (push falha_interna, "Sinal do agente" 1×/dia para conta sem serverEnabled, aviso de marco não validado): padrão, os três incluídos.
+
+Definições do item 9, copiadas do 53-13-PLAN para que este registro se sustente
+sozinho:
+- (a) o executor zera abertura/mínima/máxima quando o open bate com o open da
+  vela diária da véspera no `candle_cache`. É só cache e é heurístico: sem vela
+  da véspera, não age.
+- (b) a sombra marca como `nao_explicada` toda execução por gap do motor que
+  não foi barrada por política e cujo rompimento o legado não viu.
+- (c) ligar `on` exige, além de 2 pregões em sombra sem `nao_explicada`, a
+  medição D-08 assinada pelo Alex de que open/low/high são do dia corrente nos
+  primeiros 20 min.
+
+#### Esclarecimento do item 4 (orquestrador, 2026-12-12, depois do gate)
+A redação do item 4 acima ("mesmo com referência do lado certo" e o critério só
+pelo instante do salvamento) foi do orquestrador. Ela foi mais larga que a
+variante mostrada ao Alex. Lá, a estreita era uma RESTRIÇÃO do literal, que só
+podia reduzir execuções. Lida só pelo instante, ela criaria uma execução que o
+literal não tinha: stop salvo à noite já do lado errado do último fechamento
+(erro de digitação), com venda na abertura. Em `off`, esse PUT dá 400.
+
+Composição que vale para os planos, estritamente mais conservadora que as duas
+leituras. É `gap_legitimo` SOMENTE se as três condições valem:
+- (i) `salvoEm` < início do contínuo do pregão da 1ª cotação válida;
+- (ii) havia `precoRefSalvar`;
+- (iii) a referência estava do lado certo do marco.
+
+Qualquer outro caso cruzado (salvo no contínuo, sem referência ou com
+referência do lado errado) vira `lado_errado`: avisa e não executa, com o
+adendo de rearme. Se o Alex quiser a leitura só pelo instante, é troca
+explícita.
+
+Situação (2026-12-12, depois da revisão adversarial): o hook de sessão
+autônoma bloqueou a pergunta, e a composição ficou adotada como provisória
+(DECISIONS.md, "Fase 53: regra da D-13 depois do gate 53-13"). O Alex confirma
+ou troca no chat antes da onda 2. Na mesma entrada entraram mais duas regras:
+- **Rearme sem venda retroativa:** o "limpar" regrava
+  `stopCriadaEm`/`alvoCriadaEm` com o `as_of` da cotação que limpou a marca.
+  Exceção: a marca pendente que satisfaz (i)+(ii)+(iii). Só um cruzamento
+  posterior executa.
+- **Caso legítimo com volta:** a abertura cruza o stop e a 1ª cotação válida
+  já voltou. O motor vende no gap de abertura (R2), semântica do T1 da Fase 52.
+- **Gap consumido por recusa da política** (DECISIONS item 4): recusa não
+  transitória (sinalizar/Estudo, tetos, lastro, R6) de decisão de gap regrava
+  a vigência com o `as_of` dessa decisão. A 1ª Ordem depois de o lastro liberar
+  nasce com o `as_of` da 1ª cotação válida sem bloqueio. Recusa transitória
+  mantém o carimbo.
+- **Idade da referência** (item 5): a condição (ii) exige `refEm` igual ou
+  posterior ao início do contínuo do último pregão encerrado antes do
+  salvamento; referência mais velha conta como "sem referência".
+- **Exceção à D-01** (item 6): com marca presente, a guarda do ramo legado
+  grava a marca e, no rearme, a vigência do marco limpo também em `off` e em
+  `sombra`. Nunca toca caixa, quantidade nem `history`.
+- **Linha de confirmação:** depois da resposta do Alex, o orquestrador
+  acrescenta aqui "Confirmação da regra provisória da D-13 (AAAA-MM-DD):
+  <frase literal>; itens 1 a 6". Os planos 53-04, 53-05 e 53-09 exigem essa
+  linha.
+
+**Item 4 (revisado, 2026-12-13): piso de armação.** Este item substitui o
+mecanismo dos itens 2 e 4. Os dois só tapavam, cada um, um caminho da mesma
+classe de bug. Nas rodadas de revisão apareceram outros caminhos dessa classe:
+a conta que passa a ser elegível no meio do pregão (Estudo→Operador às 14:00)
+e a call coberta encerrada. O texto antigo dos itens fica preservado acima.
+
+Invariante na fronteira do executor:
+- O executor passa ao `decidir` o
+  `criada_em_efetivo = max(carimbo gravado, piso)`. O `ordem_id` continua
+  derivado do carimbo gravado.
+- Definição do piso:
+  - É o `as_of` da 1ª cotação válida no contínuo que o laço viu para aquele
+    ticker naquele pregão. A gravação é global por ticker e por pregão, nunca
+    por conta.
+  - Sem esse marcador, o piso é o instante do 1º tick do laço no contínuo
+    daquele pregão, desde que esse tick seja anterior ao tick atual.
+  - Uma decisão de gap (R2 ou gap tardio a mercado) só pode sair no próprio
+    tick em que o marcador do ticker foi criado. Nesse tick, o piso ainda não
+    se aplica.
+- Efeito: depois do 1º tick válido, o marco passa a valer como armado no
+  pregão, e só um cruzamento posterior executa (R3).
+  - Isso fecha estes casos: rearme, recusa da política, lastro liberado, conta
+    que vira elegível tarde e R5-ATRASO.
+  - Isso preserva o caso legítimo (item 3) e o laço parado. Se o processo
+    reinicia, o 1º tick dele é o atual, então não há piso e o gap da Fase 52
+    segue valendo.
+- Custo aceito: uma recusa transitória (banco ocupado) no 1º tick perde a venda
+  por gap. A posição fica protegida pela R3 no cruzamento seguinte.
+- O item 2 (rearme) passa a ser consequência do piso. Não há mais regravação de
+  `stopCriadaEm`/`alvoCriadaEm` na carteira.
+- O item 6 fica restrito à escrita da marca (estado `pendente`/`lado_errado`)
+  pela guarda legada em `off`/`sombra`. Não há escrita de carimbo.
+
+**Pendência aberta (2026-12-13, revisão final): piso no tick de nascimento.**
+Os planos 53-05, 53-09 e 53-11 aplicam o piso do 1º tick do laço também no
+tick em que o marcador do ticker nasce. O registro acima diz o contrário: "nesse
+tick, o piso ainda não se aplica".
+
+Efeito: com o laço vivo desde a abertura, a R2 e o caso legítimo (item 3) só
+saem depois de um restart. Exemplo: o T1 do incidente vira R3 a 27,94 em vez de
+R2 a 27,89. A leitura literal, por sua vez, tem um furo: a conta que fica
+elegível tarde, sem marcador, venderia por gap.
+
+O Alex escolhe uma das duas:
+- **(A) Literal.** Não há piso no tick de nascimento. O piso do 1º tick vale só
+  para ticker que o laço não observava. O executor guarda em estado de processo
+  quais tickers observava.
+- **(B) Plano.** A R2 e o item 3 só valem no 1º tick do processo. O Alex aceita
+  isso por escrito, e o registro passa a dizer o mesmo.
+
+Também vai para a confirmação o piso de rearme no tick de nascimento: no
+`limpar_rearme`, a Ordem do mesmo tick usa max(carimbo, piso, `as_of` da
+cotação que limpou), só em memória.
+
+Warnings abertos, que o plano corrige depois da escolha:
+- `registrar_tick` tem assinatura inconsistente entre 53-05 e 53-09;
+- a janela de 300 s faz a sombra divergir do on;
+- o 1º tick lento faz contas perderem o gap legítimo;
+- na ida off→on com marca limpa em off, o gap sai (custo a registrar no
+  runbook);
+- o grep do critério de aceite do 53-05 é falso por construção;
+- falta `conftest.py` no `files_modified` do 53-10.
 
 Efeito: o item 4 é troca e por isso o plano 53-13 encerra com "gate com troca —
 replanejar". Os planos afetados pela D-13 (53-05, 53-06, 53-11 e o que mais

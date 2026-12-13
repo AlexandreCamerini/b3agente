@@ -47,3 +47,23 @@ padrão. O registro está em `53-CONTEXT.md`, seção "### Gate 53-13
 - Nenhuma linha foi removida do CONTEXT além da linha de Status.
 - `git diff --stat -- server web` está vazio.
 - STATE.md não foi editado neste plano.
+
+## Replanejamento pós-gate (adendo de 2026-12-12)
+Este adendo não altera o registro acima, que é o da época do gate.
+- Os planos 53-04..53-12 foram replanejados para a D-13 estreita com adendo
+  (marcas "pós-gate 53-13" nos planos). Na rodada 1 de revisão pós-gate
+  entraram os blockers e warnings do plan-checker e da revisão adversarial:
+  reenvio do marco intocado sem renovar o `salvoEm` (53-04/53-07/53-11),
+  `revalidar_nao_validado` sem exceção com marco efetivo None (53-05),
+  `falha_interna` no teste de corpo (53-06), guarda de rollback pela R1 do
+  motor e exceção D-01 explícita (53-08/53-09), guardião AST com aliases
+  (53-11) e limitações/R-18 no runbook (53-12).
+- `verify plan-structure` está ok nos planos tocados. A onda 2 começa quando o
+  plan-checker aprovar esta rodada; este adendo não afirma essa aprovação.
+- (2026-12-13) Esta condição foi substituída. A revisão adversarial pós-gate
+  achou uma classe de venda retroativa no gap. As regras novas são provisórias
+  (DECISIONS.md, "Fase 53: regra da D-13 depois do gate 53-13": itens 1 a 6 e
+  o item 4 revisado, piso de armação). Os planos 53-04, 53-05 e 53-09 só
+  executam depois que o 53-CONTEXT.md tiver a linha "Confirmação da regra
+  provisória da D-13 (AAAA-MM-DD): …; itens 1 a 6". O orquestrador escreve essa
+  linha depois da resposta literal do Alex no chat.
