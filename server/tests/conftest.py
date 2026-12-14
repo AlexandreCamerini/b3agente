@@ -9,6 +9,11 @@ no pregão (não determinística: um preço real poderia disparar stop num banco
 de teste). Desligado aqui, o comportamento da suíte é exatamente o de antes
 (marcador sem preço, sem rede).
 
+Fase 53 (53-10, warning (f)): o fixture autouse `_despertador_limpo` zera
+pedidos e registro do despertador no setup e no teardown, porque o
+`scheduler_loop` do startup registra um `asyncio.Event` no despertador e um
+evento de loop já fechado vazaria para o teste seguinte.
+
 O backup em si é coberto em `test_candle_provider.py`, que religa o default
 de produção (variável ausente = ligado) com fixture própria.
 """
@@ -33,3 +38,18 @@ def _motor_estado_tick_limpo():
     executor_estado.reiniciar_estado_tick()
     yield
     executor_estado.reiniciar_estado_tick()
+
+
+@pytest.fixture(autouse=True)
+def _despertador_limpo():
+    """Fase 53 (53-10, warning (f)): ver docstring do módulo."""
+    try:
+        from app import despertador
+    except ImportError:  # tolerante a ordem de ondas
+        yield
+        return
+    despertador.limpar()
+    despertador.desregistrar()
+    yield
+    despertador.limpar()
+    despertador.desregistrar()

@@ -29,7 +29,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from . import db, frescor, motor_insumos, obslog, setups, skill_ref, store
+from . import db, despertador, frescor, motor_insumos, obslog, setups, skill_ref, store
 
 INTERVAL_S_DEFAULT = 300
 BRT = timezone(timedelta(hours=-3))
@@ -2183,6 +2183,198 @@ async def _avisar_gatilhos(conn) -> int:
         return await timing_watch.maybe_run(conn, radar_stored, intra_stored, _enviar)
 
 
+# --------------------------------------------------------------------------
+# Fase 53 (D-06 / D-04 / H-01 / D-12): scheduler acordável, passada rápida,
+# varredura das contas H-01 só com cache e vivacidade global (2026-12-14).
+# --------------------------------------------------------------------------
+_REENFILEIRA_APOS_S = 1.0   # escopo ocupado volta à fila daqui a 1 s (não gira em CPU)
+
+
+async def _passada_rapida(conn, evento, quotes_getter, notify_push, snapshot_getter,
+                          option_quotes_getter) -> int:
+    """D-06: roda `run_cycle_for` SÓ dos escopos que as rotas pediram (despertador),
+    sem repetir radar, intraday, pendentes nem hooks globais do tick. Só em `on`;
+    kill-switch e pregão são re-checados aqui (fail-closed: pedido descartado).
+
+    NÃO é tick: não chama `registrar_tick` e roda `run_cycle_for` sem `tick_em`
+    (fora do laço, D-13 opção (P) confirmada em 2026-12-13: piso = agora, sem
+    observação, sem marcador; é o mesmo que o ciclo direto das rotas faz em sombra).
+
+    NÃO escreve LAST_USER_RUN (2026-12-13, revisão rodada 1, blocker adversarial):
+    paridade com o /api/cycle de hoje, que não o toca. Se a passada o avançasse, o
+    app aberto chamando /api/cycle a cada intervalMin manteria fechado o gate do
+    laço, o usuário nunca rodaria com `tick_em`, a marca D-13 nunca seria limpa e o
+    stop ficaria morto o pregão inteiro. O gate intervalMin do laço mede só as
+    passadas do próprio laço. Devolve quantos escopos foram re-enfileirados."""
+    pedidos = despertador.drenar()
+    if not pedidos:
+        return 0
+    if motor_insumos.modo() != "on":
+        obslog.log("agent", "despertar descartado: motor fora de on", level="info",
+                   escopos=len(pedidos))
+        return 0
+    if kill_switch_on() or not in_market_hours():
+        obslog.log("agent", "despertar descartado: kill-switch ou fora do pregão",
+                   level="info", escopos=len(pedidos))
+        return 0
+    reenfileirados = 0
+    for escopo, (origem, t_pedido) in pedidos.items():
+        uid = None if escopo == despertador.ANON else escopo
+        try:
+            if escopo in _CYCLE_BUSY:
+                despertador.reenfileirar(uid, origem)
+                reenfileirados += 1
+                continue
+            latencia = time.monotonic() - t_pedido
+            r = await run_cycle_for(conn, uid, quotes_getter, origem=origem,
+                                    snapshot_getter=snapshot_getter,
+                                    option_quotes_getter=option_quotes_getter)
+            if r.get("skipped"):
+                despertador.reenfileirar(uid, origem)
+                reenfileirados += 1
+                continue
+            obslog.log("agent", "passada rápida", level="info", origem=origem,
+                       uid=str(uid or "anon")[:8], latenciaS=round(latencia, 2),
+                       executadas=r.get("executed", 0))
+            if uid:
+                await push_eventos_executados(conn, uid, r, notify_push)
+        except Exception as e:  # noqa: BLE001 — um escopo ruim não derruba a passada
+            print(f"[agent] passada rápida de {str(escopo)[:8]}… falhou: {e}")
+    if reenfileirados:
+        # `reenfileirar` acorda o laço na hora; sem este respiro o escopo ocupado
+        # giraria em CPU. Deixa o set pendente rodar, zera e re-arma em 1 s.
+        await asyncio.sleep(0)
+        evento.clear()
+        asyncio.get_running_loop().call_later(_REENFILEIRA_APOS_S, evento.set)
+    return reenfileirados
+
+
+async def _esperar_ou_acordar(conn, evento, quotes_getter, notify_push, snapshot_getter,
+                              option_quotes_getter) -> None:
+    """D-06: substitui o `sleep(interval)` do fim do tick. Espera até
+    `NEXT_RUN_AT["ts"]` ou até o despertador acordar o laço; ao acordar roda a
+    passada rápida e volta a esperar o tempo que falta."""
+    while True:
+        restante = (NEXT_RUN_AT["ts"] or 0) - time.time()
+        if restante <= 0:
+            return
+        try:
+            await asyncio.wait_for(evento.wait(), timeout=restante)
+        except asyncio.TimeoutError:
+            return
+        except asyncio.CancelledError:
+            # Cancelamento (shutdown/teste) durante a espera: não deixa evento de
+            # loop morto registrado. Sem try/finally no corpo do laço de propósito:
+            # reindentar o `while True` quebraria guardiões de fonte (qa46, kill-switch).
+            despertador.desregistrar()
+            raise
+        evento.clear()
+        try:
+            await _passada_rapida(conn, evento, quotes_getter, notify_push,
+                                  snapshot_getter, option_quotes_getter)
+        except Exception as e:  # noqa: BLE001 — a passada nunca derruba o laço
+            print(f"[agent] passada rápida: {e}")
+
+
+async def _quotes_so_cache(tickers) -> dict:
+    """D-08: getter das contas H-01 no tick. SÓ `candle_provider.peek_quote`
+    (cache de processo): zero rede, zero orçamento da brapi."""
+    from . import candle_provider  # import local: sem ciclo
+    out = {}
+    for t in tickers or []:
+        q = candle_provider.peek_quote(t)
+        if isinstance(q, dict):
+            out[t] = q
+    return out
+
+
+def list_contas_protecao_h01(conn) -> list:
+    """H-01: contas de Modo Operador com stop/alvo armado e SEM serverEnabled.
+    Reusa `list_protecao_sem_operador` (inalterada) e filtra por appMode."""
+    out = []
+    for uid in list_protecao_sem_operador(conn):
+        try:
+            cfg = store.get(conn, "config", user_id=uid) or {}
+            if isinstance(cfg, dict) and cfg.get("appMode") == "operador":
+                out.append(uid)
+        except Exception as e:  # noqa: BLE001 — conta ruim não trava as demais
+            _log_falha_uma_vez_por_dia(uid, "varredura H-01", "ignorada neste tick", e)
+    return out
+
+
+async def _ciclo_contas_h01(conn, notify_push, agora, tick_em=None) -> None:
+    """H-01 (D-04/D-08): proteção das contas Operador SEM serverEnabled no tick,
+    só com cotação de cache, SEM requisição nova (a assinatura não recebe os
+    getters de produção). `on`: run_cycle_for(somente_protecao=True) — sem
+    entradas, sem opções, sem A2, sem push de "sem cotação"; `sombra`:
+    executor.sombra_somente; `off`: nada. `tick_em` é o id do tick (53-05/53-09)."""
+    modo = motor_insumos.modo()
+    if modo not in ("on", "sombra"):
+        return
+    from . import candle_provider, executor  # import local: executor importa agent só em funções
+    c = {"contas": 0, "tickers": 0, "sem_cache": 0, "cache_velho": 0, "cache_fresco": 0,
+         "executou": 0, "decidiu": 0}
+    _agora_ts = time.time()
+    for uid in list_contas_protecao_h01(conn):
+        _ult = LAST_USER_RUN.get(uid, 0)
+        try:
+            _ag = store.get(conn, "agent", user_id=uid) or {}
+            _cfg = store.get(conn, "config", user_id=uid) or {}
+            par = agent_params(_ag, app_mode=_cfg.get("appMode") if isinstance(_cfg, dict) else None)
+            if _agora_ts - _ult < par["intervalMin"] * 60 - 1:
+                continue  # mesmo gate intervalMin/LAST_USER_RUN do loop de serverEnabled
+            LAST_USER_RUN[uid] = _agora_ts
+            c["contas"] += 1
+            # classificação (W-e): só peek_quote, antes da chamada
+            fresco_da_conta = 0
+            for p in (store.get(conn, "positions", user_id=uid) or []):
+                if not isinstance(p, dict) or not p.get("t"):
+                    continue
+                if not ((par["rules"]["stop"] and p.get("stop") is not None)
+                        or (par["rules"]["alvo"] and p.get("alvo") is not None)):
+                    continue
+                c["tickers"] += 1
+                q = candle_provider.peek_quote(p["t"])
+                if not isinstance(q, dict):
+                    c["sem_cache"] += 1
+                elif frescor.avaliar(q.get("asOf"), agora)["ok"]:
+                    c["cache_fresco"] += 1
+                    fresco_da_conta += 1
+                else:
+                    c["cache_velho"] += 1
+            if modo == "on":
+                r = await run_cycle_for(conn, uid, _quotes_so_cache, origem="agendado",
+                                        snapshot_getter=None, option_quotes_getter=None,
+                                        somente_protecao=True, tick_em=tick_em)
+                c["executou"] += int(r.get("executed") or 0)
+                if r.get("semCotacao") or r.get("marcosBarrados"):
+                    LAST_USER_RUN[uid] = _ult   # M4/R1: não consome o intervalo
+                # nunca `_push_sem_cotacao` aqui (T-53-10-07): só o funil de execução
+                await push_eventos_executados(conn, uid, r, notify_push)
+            else:
+                executor.sombra_somente(conn, uid, agora, tick_em=tick_em)
+            if fresco_da_conta:
+                c["decidiu"] += 1
+        except Exception as e:  # noqa: BLE001 — 1 conta não derruba as demais
+            LAST_USER_RUN[uid] = _ult
+            print(f"[agent] ciclo H-01 de {str(uid)[:8]}… falhou: {e}")
+    if c["contas"] > 0:
+        obslog.log("agent", "motor h01 tick", level="info", modo=modo, **c)
+
+
+def _gravar_ultimo_tick(conn) -> None:
+    """D-12: vivacidade GLOBAL do laço (kv user_id=None, nenhum dado por usuário),
+    persistida para a R5 medir a lacuna real depois de um restart (R-18). Em `off`
+    é delta INERTE: nenhum caminho de off lê a chave. NÃO serve de piso de armação
+    (persistido x estado de processo, DECISIONS D-13 item 4 revisado)."""
+    try:
+        from . import executor_estado  # import local: sem ciclo
+        db.kv_set(conn, executor_estado.CHAVE_ULTIMO_TICK,
+                  {"ts": time.time(), "em": _agora_brt().isoformat()}, user_id=None)
+    except Exception as e:  # noqa: BLE001 — vivacidade nunca derruba o laço
+        print(f"[agent] motorUltimoTick: {e}")
+
+
 async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int = None, once: bool = False,
                          radar_fetch=None, snapshot_getter=None, intraday_fetch=None, option_quotes_getter=None,
                          analytics_conn=None):
@@ -2211,6 +2403,10 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
     # `while`: a tabela tag→classe e o `prefs_for` são consultados a cada
     # passada dos dois funis de push deste laço.
     from . import push  # import local: sem ciclo de import
+    # Fase 53 (D-06): o Event nasce DENTRO do laço (liga ao loop corrente no 1º
+    # wait) e é registrado no despertador; as rotas acordam o laço por ele.
+    _WAKE = asyncio.Event()
+    despertador.registrar(asyncio.get_running_loop(), _WAKE)
     while True:
         # P2 (liveness): heartbeat PERSISTIDO a CADA tick, FORA do gate de pregão.
         # O corpo do ciclo (e o registro de passada) só roda dentro do pregão, então
@@ -2322,6 +2518,24 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
             except Exception as e:  # noqa: BLE001 — o card nunca derruba o laço
                 print(f"[dia-na-bolsa] hook do scheduler falhou: {e}")
             if not kill_switch_on() and in_market_hours():
+                # Fase 53 (D-13 item 4 revisado, leitura (A) confirmada pelo Alex em
+                # 2026-12-13; DECISIONS 'Item 4 (revisado, 2026-12-13): piso de armação'):
+                # o 1º tick do contínuo, os observados e o espelho do 1º asOf são estado
+                # de PROCESSO alimentado SÓ por este laço, em on e sombra (nunca off), ANTES
+                # de qualquer ciclo do tick. O id do tick viaja por parâmetro (`tick_em`) a
+                # todas as contas, sem janela de tempo (tick lento não perde gap legítimo).
+                # `motorUltimoTick` NÃO serve de piso: é persistido (sobrevive ao restart,
+                # R-18) e o DECISIONS exige que no restart "o 1º tick é o atual".
+                # Falha aqui deixa `_tick_em` None = fora do laço, sem decisão de gap.
+                _tick_em = None
+                if motor_insumos.modo() in ("on", "sombra"):
+                    try:
+                        from . import executor_estado  # import local: sem ciclo
+                        from .calendario_pregao import CalendarioPregao
+                        _tick_em = executor_estado.registrar_tick(_agora_brt(), CalendarioPregao())
+                    except Exception as e:  # noqa: BLE001 — tick sem piso, nunca derruba o laço
+                        obslog.log("motor", "registrar_tick falhou; tick sem piso", level="error",
+                                   erro=repr(e))
                 # ADR-001 (item 7): passada INTRADAY, GLOBAL, uma por acordar do
                 # laço. Roda ANTES do ciclo por usuário de propósito — assim o
                 # Radar intraday do pregão já está fresco quando cada usuário é
@@ -2499,7 +2713,7 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                     LAST_RUN["usuarios"] += 1
                     try:
                         r = await run_cycle_for(conn, uid, quotes_getter, origem="agendado", snapshot_getter=snapshot_getter,
-                                                option_quotes_getter=option_quotes_getter)
+                                                option_quotes_getter=option_quotes_getter, tick_em=_tick_em)
                         LAST_RUN["executadas"] += r["executed"]
                         _tick["posicoes"] += int(r.get("posicoes") or 0)
                         for _f, _n in (r.get("fontes") or {}).items():
@@ -2529,6 +2743,12 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                         LAST_USER_RUN[uid] = _ult   # M4: ciclo com erro não consome o intervalo
                         _erros.append(f"{uid[:8]}…: {e}")
                         print(f"[agent] ciclo de {uid} falhou: {e}")
+                # H-01 (D-04/D-08): contas Operador com marcos e SEM serverEnabled, só
+                # proteção, só cotação de cache (zero requisição nova). Off: no-op.
+                try:
+                    await _ciclo_contas_h01(conn, notify_push, _agora_brt(), _tick_em)
+                except Exception as e:  # noqa: BLE001 — H-01 nunca derruba o laço
+                    print(f"[agent] contas H-01: {e}")
                 _push_run_history({"at": LAST_RUN["at"], "duracaoS": round(time.monotonic() - _t0, 1),
                                    "usuarios": LAST_RUN["usuarios"], "executadas": LAST_RUN["executadas"],
                                    "erros": _erros})
@@ -2542,10 +2762,13 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
                            level="warn" if (_tick["semCotacao"] or _tick["atrasadas"] or _erros) else "info")
         except Exception as e:  # noqa: BLE001
             print(f"[agent] laço: {e}")
+        _gravar_ultimo_tick(conn)  # D-12: vivacidade global, todos os modos, também com once
         if once:
+            despertador.desregistrar()
             return
         NEXT_RUN_AT["ts"] = time.time() + interval
-        await asyncio.sleep(interval)
+        await _esperar_ou_acordar(conn, _WAKE, quotes_getter, notify_push, snapshot_getter,
+                                  option_quotes_getter)
 
 
 def _marcador_job(conn, nome: str, memoria: dict) -> tuple:

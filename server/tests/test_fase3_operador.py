@@ -283,7 +283,10 @@ def test_laco_avisa_dentro_do_pregao():
     # ordem das funções no arquivo.
     scheduler = src.split("async def scheduler_loop", 1)[1]
     corpo = scheduler.split("if not kill_switch_on() and in_market_hours():", 1)[1]
-    assert "_avisar_protecao_sem_operador(conn)" in corpo.split("await asyncio.sleep(interval)", 1)[0]
+    # NOTA 2026-12-12 Fase 53 (D-06/R-11): o sleep virou espera acordável; âncora
+    # movida, asserção de presença acrescentada para o guardião não ficar vácuo.
+    assert "await _esperar_ou_acordar(" in corpo, "a âncora do fim do tick sumiu (guardião vácuo)"
+    assert "_avisar_protecao_sem_operador(conn)" in corpo.split("await _esperar_ou_acordar(", 1)[0]
 
 
 def _corpo(src: str, assinatura: str) -> str:
