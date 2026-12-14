@@ -467,3 +467,304 @@ def test_so_funcoes_sincronas_novas():
     assert "registrar_tick(" not in src and "push_titulo" not in src
     nomes = {n.name for n in ast.parse(src).body if isinstance(n, ast.AsyncFunctionDef)}
     assert nomes == set()
+
+
+# ===========================================================================
+# Task 3: ciclo real (run_cycle_for) em on
+# ===========================================================================
+import asyncio                                         # noqa: E402
+from datetime import timedelta                        # noqa: E402
+
+from app import frescor, yahoo                         # noqa: E402
+from app.calendario_pregao import CalendarioPregao     # noqa: E402
+
+from .relogio_pregao import fixar_instante             # noqa: E402
+
+T13 = datetime(2026, 12, 14, 13, 0, 30, tzinfo=BRT)   # segunda, contínuo
+CAL = CalendarioPregao()
+
+
+@pytest.fixture(autouse=True)
+def _estado_tick_limpo():
+    executor_estado.reiniciar_estado_tick()
+    yield
+    executor_estado.reiniciar_estado_tick()
+
+
+def conn_real(positions, ag=None, app_mode="operador", option_positions=None):
+    d = tempfile.mkdtemp(prefix="b3_ciclo_real_")
+    c = db.connect(os.path.join(d, "b3.db"))
+    store.ensure_defaults(c)
+    store.ensure_defaults(c, user_id="u1")
+    store.set_config(c, {"operadorTermo": {"aceitoEm": "2026-01-01", "versao": "1"},
+                         "appMode": app_mode}, user_id="u1")
+    db.kv_set(c, "positions", positions, user_id="u1")
+    db.kv_set(c, "cash", 100000.0, user_id="u1")
+    db.kv_set(c, "history", [], user_id="u1")
+    db.kv_set(c, "agent", {"serverEnabled": True, "autonomous": True, "mode": "executar",
+                           "maxOpsDia": 5, **(ag or {})}, user_id="u1")
+    db.kv_set(c, "agentLog", [], user_id="u1")
+    if option_positions is not None:
+        db.kv_set(c, "optionPositions", option_positions, user_id="u1")
+    return c
+
+
+def pos_real(t="PETR4", stop=38.0, alvo=50.0, qty=100, avg=40.0, **kw):
+    base = {"t": t, "qty": qty, "avg": avg, "stop": stop, "alvo": alvo, "posicaoId": "p1",
+            "stopCriadaEm": "2026-12-10T18:00:00-03:00", "alvoCriadaEm": "2026-12-10T18:00:00-03:00"}
+    base.update(kw)
+    return base
+
+
+def getter_real(instante, **specs):
+    """specs: t=(price, open, low, high[, as_of_dt]) -> cotacao do getter com frescor real."""
+    async def g(tickers):
+        out = {}
+        for t in tickers:
+            if t not in specs:
+                continue
+            s = specs[t]
+            preco, aberto, minima, maxima = s[:4]
+            as_of = s[4] if len(s) > 4 else instante - timedelta(seconds=30)
+            ep = int(as_of.timestamp())
+            out[t] = {"t": t, "price": preco, "source": "brapi", "asOf": ep, "open": aberto,
+                      "low": minima, "high": maxima,
+                      "frescor": frescor.avaliar(ep, instante)}
+        return out
+    return g
+
+
+def ciclo(monkeypatch, c, env, instante, getter, *, tick=True, escopo="u1", **kw):
+    if env is None:
+        monkeypatch.delenv("B3_MOTOR_EXECUTOR", raising=False)
+    else:
+        monkeypatch.setenv("B3_MOTOR_EXECUTOR", env)
+    fixar_instante(monkeypatch, instante)
+    agent.LAST_USER_RUN.clear()
+    monkeypatch.setattr(agent, "kill_switch_on", lambda: False)
+
+    async def _sem_rede(*a, **k):
+        raise RuntimeError("sem rede no teste")
+    monkeypatch.setattr(yahoo, "_yfetch", _sem_rede)
+    db.kv_set(c, "motorUltimoTick", {"ts": (instante - timedelta(minutes=3)).timestamp()},
+              user_id=None)
+    tick_em = executor_estado.registrar_tick(instante, CAL) if tick else None
+    return asyncio.run(agent.run_cycle_for(c, escopo, getter, tick_em=tick_em, **kw))
+
+
+def kv(c, chave, padrao=None):
+    return db.kv_get(c, chave, padrao, user_id="u1")
+
+
+def n_execucoes(c):
+    return c.execute("SELECT COUNT(*) FROM execucoes").fetchone()[0]
+
+
+def proibir_venda_legada(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("store.sell chamada fora de executor.aplicar")
+    monkeypatch.setattr(store, "sell", boom)
+
+
+COT_STOP = (37.5, 38.1, 37.5, 38.2)   # price, open, low, high: stop 38 rompido, faixa coerente
+
+
+def test_on_stop_rompido_vende_so_pelo_executor(monkeypatch):
+    c = conn_real([pos_real()])
+    proibir_venda_legada(monkeypatch)
+    r = ciclo(monkeypatch, c, "on", T13, getter_real(T13, PETR4=COT_STOP))
+    assert r["executed"] == 1
+    assert n_execucoes(c) == 1
+    row = c.execute("SELECT modo, fonte, idade_cotacao_s FROM execucoes").fetchone()
+    assert row[0] == "on" and row[1] == "brapi" and row[2] is not None
+    h = kv(c, "history")[0]
+    assert h.get("regra_id") and h.get("execucao_id")
+    assert kv(c, "positions") == [] and kv(c, "cash") == 100000.0 + 100 * 37.5
+    buy = [e for e in r["events"] if e.get("kind") == "buy"]
+    assert len(buy) == 1 and buy[0]["tag"] == "stop"
+
+
+def test_on_segundo_ciclo_no_mesmo_instante_nao_duplica(monkeypatch):
+    c = conn_real([pos_real(), pos_real(t="VALE3")])
+    proibir_venda_legada(monkeypatch)
+    g = getter_real(T13, PETR4=COT_STOP, VALE3=(40.0, 40.0, 39.9, 40.1))
+    assert ciclo(monkeypatch, c, "on", T13, g)["executed"] == 1
+    assert ciclo(monkeypatch, c, "on", T13, g)["executed"] == 0
+    assert n_execucoes(c) == 1
+
+
+def test_on_conta_sem_server_enabled_executa_h01_e_avisa_barrado(monkeypatch):
+    c = conn_real([pos_real()], ag={"serverEnabled": False})
+    proibir_venda_legada(monkeypatch)
+    assert ciclo(monkeypatch, c, "on", T13, getter_real(T13, PETR4=COT_STOP))["executed"] == 1
+    # D-11: barrado por teto diario, sem serverEnabled, mode executar -> naoExecutado sai
+    c2 = conn_real([pos_real()], ag={"serverEnabled": False, "maxOpsDia": 1,
+                                     "opsToday": 1, "opsDate": "2026-12-14"})
+    r = ciclo(monkeypatch, c2, "on", T13, getter_real(T13, PETR4=COT_STOP))
+    ne = [e["naoExecutado"] for e in r["events"] if e.get("naoExecutado")]
+    assert r["executed"] == 0 and len(ne) == 1 and ne[0]["motivo"] == "teto_diario"
+
+
+def test_on_estudo_nunca_recebe_nao_executado(monkeypatch):
+    c = conn_real([pos_real()], app_mode="educacional", ag={"maxOpsDia": 1, "opsToday": 1,
+                                                          "opsDate": "2026-12-14"})
+    r = ciclo(monkeypatch, c, "on", T13, getter_real(T13, PETR4=COT_STOP))
+    assert r["executed"] == 0 and not [e for e in r["events"] if e.get("naoExecutado")]
+    assert any("Sinal do agente" in e["text"] for e in r["events"])
+    assert n_execucoes(c) == 0
+
+
+def test_on_call_vendida_nao_vende_e_avisa_lastro(monkeypatch):
+    c = conn_real([pos_real(qtyTravada=100)])
+    proibir_venda_legada(monkeypatch)
+    r = ciclo(monkeypatch, c, "on", T13, getter_real(T13, PETR4=COT_STOP))
+    assert r["executed"] == 0 and n_execucoes(c) == 0
+    ne = [e["naoExecutado"] for e in r["events"] if e.get("naoExecutado")]
+    assert len(ne) == 1 and ne[0]["motivo"] == "lastro"
+    assert any("lastro" in e["text"] for e in r["events"])
+
+
+def test_on_alvo_dinamico_estende_e_nao_vende(monkeypatch):
+    c = conn_real([pos_real(stop=30.0, alvo=45.0, avg=40.0)], ag={"alvoDinamico": True})
+    proibir_venda_legada(monkeypatch)
+    monkeypatch.setattr(agent, "avaliar_alvo_dinamico", lambda price, pos, ctx=None: (52.0, "estendido"))
+    r = ciclo(monkeypatch, c, "on", T13, getter_real(T13, PETR4=(46.0, 45.0, 44.9, 46.1)))
+    assert r["executed"] == 0 and n_execucoes(c) == 0
+    p = kv(c, "positions")[0]
+    assert p["alvo"] == 52.0 and p["qty"] == 100
+
+
+def test_on_trailing_sobe_stop_antes_das_ordens(monkeypatch):
+    c = conn_real([pos_real(t="DDDD3", stop=9.0, alvo=None, avg=10.0)],
+                  ag={"rules": {"trailing": True}, "trailingPct": 5})
+    carimbo0 = kv(c, "positions")[0]["stopCriadaEm"]
+    visto = {}
+    orig = executor_estado.decidir_escopo
+
+    def esp(conn, escopo, posicoes, *a, **k):
+        visto["pos"] = [dict(p) for p in posicoes]
+        return orig(conn, escopo, posicoes, *a, **k)
+    monkeypatch.setattr(executor_estado, "decidir_escopo", esp)
+    proibir_venda_legada(monkeypatch)
+    ciclo(monkeypatch, c, "on", T13, getter_real(T13, DDDD3=(12.0, 11.9, 11.8, 12.1)))
+    assert visto["pos"][0]["stop"] == 11.4
+    assert visto["pos"][0]["stopCriadaEm"] != carimbo0
+    assert kv(c, "positions")[0]["stop"] == 11.4
+
+
+def _espioes_a2_a5(monkeypatch):
+    n = {"opcoes": 0, "entradas": 0}
+
+    async def f_op(conn, scope, ag, par, oqg, executed, events, **k):
+        n["opcoes"] += 1
+        return executed
+
+    async def f_en(conn, scope, ag, par, app_mode, positions, executed, events):
+        n["entradas"] += 1
+        return executed
+    monkeypatch.setattr(agent, "_avaliar_opcoes", f_op)
+    monkeypatch.setattr(agent, "_avaliar_entradas", f_en)
+    return n
+
+
+def test_on_somente_protecao_pula_a2_a5_e_com_false_chama(monkeypatch):
+    n = _espioes_a2_a5(monkeypatch)
+    c = conn_real([pos_real()], ag={"entradaAuto": True})
+    g = getter_real(T13, PETR4=(40.0, 40.0, 39.9, 40.1))
+    ciclo(monkeypatch, c, "on", T13, g, somente_protecao=True)
+    assert n == {"opcoes": 0, "entradas": 0}
+    ciclo(monkeypatch, c, "on", T13, g)
+    assert n == {"opcoes": 1, "entradas": 1}
+
+
+def test_on_somente_protecao_cache_velho_cruzado_fica_em_silencio(monkeypatch):
+    ontem = T13 - timedelta(days=1)
+    velha = (37.5, 38.1, 37.5, 38.2, ontem)
+    c = conn_real([pos_real(), pos_real(t="DDDD3", stop=9.0, alvo=None, avg=10.0),
+                   pos_real(t="XXXX3", stop=30.0, alvo=45.0, avg=40.0)],
+                  ag={"rules": {"trailing": True}, "trailingPct": 5, "alvoDinamico": True})
+    antes = kv(c, "positions")
+    ev0, log0 = kv(c, "agent"), kv(c, "agentLog")
+    proibir_venda_legada(monkeypatch)
+    monkeypatch.setattr(agent, "avaliar_alvo_dinamico",
+                        lambda *a, **k: pytest.fail("alvo dinamico no tick H-01"))
+    r = ciclo(monkeypatch, c, "on", T13,
+              getter_real(T13, PETR4=velha, DDDD3=(12.0, 11.9, 11.8, 12.1, ontem),
+                          XXXX3=(46.0, 45.0, 44.9, 46.1, ontem)), somente_protecao=True)
+    assert r["events"] == [] and r["executed"] == 0 and r["marcosBarrados"] == []
+    assert kv(c, "positions") == antes and n_execucoes(c) == 0
+    assert kv(c, "agentLog") == log0 and kv(c, "agent") == ev0
+
+
+def test_on_somente_protecao_alvo_dinamico_atingido_nao_vende(monkeypatch):
+    c = conn_real([pos_real(stop=30.0, alvo=45.0, avg=40.0)], ag={"alvoDinamico": True})
+    proibir_venda_legada(monkeypatch)
+    r = ciclo(monkeypatch, c, "on", T13, getter_real(T13, PETR4=(46.0, 45.0, 44.9, 46.1)),
+              somente_protecao=True)
+    assert r["executed"] == 0 and n_execucoes(c) == 0
+    assert kv(c, "positions")[0]["alvo"] == 45.0
+
+
+def test_resumo_silencioso_so_no_tick_h01(monkeypatch):
+    # Revisao 2: quotes vazio, nada executado, somente_protecao -> kv intacto e obslog info
+    c = conn_real([pos_real()])
+    obslog.reset()
+    r = ciclo(monkeypatch, c, "on", T13, getter_real(T13), somente_protecao=True)
+    assert r["events"] == [] and kv(c, "agentLog") == [] and kv(c, "agent").get("events") is None
+    logs = [e for e in obslog.recent(100, cat="agent") if e["msg"].startswith("sem cotação")]
+    assert logs and all(e["level"] == "info" for e in logs)
+    # somente_protecao=False: o resumo SEM cotacao e gravado como hoje (warn)
+    obslog.reset()
+    r = ciclo(monkeypatch, c, "on", T13, getter_real(T13))
+    assert any("SEM cotação" in e["text"] for e in r["events"])
+    assert any("SEM cotação" in str(e) for e in kv(c, "agentLog"))
+    logs = [e for e in obslog.recent(100, cat="agent") if e["msg"].startswith("sem cotação")]
+    assert logs and all(e["level"] == "warn" for e in logs)
+
+
+def test_on_decidir_levantando_nao_derruba_a2_a5_nem_vende(monkeypatch):
+    n = _espioes_a2_a5(monkeypatch)
+    c = conn_real([pos_real()])
+    proibir_venda_legada(monkeypatch)
+
+    def boom(*a, **k):
+        raise RuntimeError("motor quebrado")
+    monkeypatch.setattr(executor_estado, "decidir_escopo", boom)
+    obslog.reset()
+    r = ciclo(monkeypatch, c, "on", T13, getter_real(T13, PETR4=COT_STOP))
+    assert r["executed"] == 0 and n == {"opcoes": 1, "entradas": 1}
+    assert [e for e in obslog.recent(50) if e["msg"] == "motor ciclo_a1 falhou"
+            and e["level"] == "error"]
+    assert n_execucoes(c) == 0 and kv(c, "positions")[0]["qty"] == 100
+    assert executor._FALHAS_INTERNAS.get("u1") == 1
+
+
+def test_observacao_sem_cotacao_mantem_gap(monkeypatch):
+    # leitura (A): ticker sem cotacao no tick 10:05:30 e observado; a 1a cotacao valida em
+    # 10:12:30 e o tick de nascimento (sem piso) -> gap da abertura executa a 27,60.
+    c = conn_real([pos_real(t="RENT3", stop=28.0, alvo=40.0, qty=500, avg=30.0)])
+    candle_cache.reset()
+    proibir_venda_legada(monkeypatch)
+    t1 = datetime(2026, 12, 11, 10, 5, 30, tzinfo=BRT)
+    t2 = datetime(2026, 12, 11, 10, 12, 30, tzinfo=BRT)
+    r1 = ciclo(monkeypatch, c, "on", t1, getter_real(t1))
+    assert r1["executed"] == 0
+    r2 = ciclo(monkeypatch, c, "on", t2, getter_real(
+        t2, RENT3=(27.89, 27.60, 27.50, 28.20, datetime(2026, 12, 11, 10, 12, 0, tzinfo=BRT))))
+    assert r2["executed"] == 1
+    row = c.execute("SELECT regra_id, preco_execucao, hora_gatilho FROM execucoes").fetchone()
+    assert row[0] == "R2-GAP-ABERTURA" and row[1] == 27.60 and "10:00" in row[2]
+
+
+def test_observacao_contraste_tick_so_registrado_vira_piso_do_primeiro_tick(monkeypatch):
+    c = conn_real([pos_real(t="RENT3", stop=28.0, alvo=40.0, qty=500, avg=30.0)])
+    candle_cache.reset()
+    proibir_venda_legada(monkeypatch)
+    t1 = datetime(2026, 12, 11, 10, 5, 30, tzinfo=BRT)
+    t2 = datetime(2026, 12, 11, 10, 12, 30, tzinfo=BRT)
+    executor_estado.registrar_tick(t1, CAL)           # tick sem ciclo de u1
+    r2 = ciclo(monkeypatch, c, "on", t2, getter_real(
+        t2, RENT3=(27.89, 27.60, 27.50, 28.20, datetime(2026, 12, 11, 10, 12, 0, tzinfo=BRT))))
+    assert r2["executed"] == 1
+    row = c.execute("SELECT regra_id, preco_execucao, motivo_hora_gatilho FROM execucoes").fetchone()
+    assert row[0] == "R3-PREGAO-CONTINUO" and row[1] == 27.89
