@@ -6,6 +6,7 @@ cash, positions, history, agent) e uma linha com o valor em JSON.
 """
 from datetime import datetime, timezone
 from typing import Optional
+from contextlib import contextmanager
 import json
 import os
 import secrets
@@ -400,6 +401,72 @@ def init_db(conn: sqlite3.Connection) -> None:
         ")"
     )
 
+    # FASE 53 (motor de decisão, Plano 01) — trilha de execuções do motor.
+    # Aditivo e inerte: nascem vazias; em off nada escreve aqui (D-01).
+    # H-02: idade_cotacao_s, fonte e cotacao_as_of são NOT NULL — nenhuma
+    # execução do motor existe sem a idade e a fonte da cotação que a gerou.
+    # UNIQUE(user_id, chave_idempotencia) é a chave R8: a segunda inserção da
+    # mesma chave levanta IntegrityError e derruba a transação do executor.
+    # user_id guarda a string do escopo (anônimo grava "__anon__").
+    # Migração reversível: `DROP TABLE execucoes; DROP TABLE execucoes_sombra;`
+    # (nenhum leitor legado depende delas).
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS execucoes ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " user_id TEXT NOT NULL,"
+        " chave_idempotencia TEXT NOT NULL,"
+        " ordem_id TEXT NOT NULL,"
+        " ticker TEXT NOT NULL,"
+        " lado TEXT NOT NULL,"
+        " qtd INTEGER NOT NULL,"
+        " preco_gatilho REAL NOT NULL,"
+        " hora_gatilho TEXT,"
+        " motivo_hora_gatilho TEXT,"
+        " preco_execucao REAL NOT NULL,"
+        " hora_execucao TEXT NOT NULL,"
+        " cotacao_as_of TEXT NOT NULL,"       # ISO com fuso
+        " idade_cotacao_s INTEGER NOT NULL,"
+        " fonte TEXT NOT NULL,"
+        " regra_id TEXT NOT NULL,"
+        " versao_motor TEXT NOT NULL,"
+        " atrasada INTEGER NOT NULL,"
+        " modo TEXT NOT NULL,"                # 'on' | (outros só em teste)
+        " criado_em TEXT NOT NULL,"
+        " UNIQUE(user_id, chave_idempotencia)"
+        ")"
+    )
+    # Sombra (D-01/R-07): tabela SEPARADA e SEM UNIQUE de chave R8 — nada
+    # gravado aqui vira chave de idempotência lida por `on`.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS execucoes_sombra ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " user_id TEXT NOT NULL,"
+        " dia_pregao TEXT,"
+        " ticker TEXT,"
+        " ordem_id TEXT,"
+        " tipo_marco TEXT,"
+        " chave_idempotencia TEXT,"           # nullable, sem UNIQUE
+        " acao_motor TEXT,"
+        " regra_motor TEXT,"
+        " motivo_motor TEXT,"
+        " preco_motor REAL,"
+        " executou_legado INTEGER,"
+        " preco_legado REAL,"
+        " motivo_legado TEXT,"
+        " rotulos TEXT,"                      # JSON de lista
+        " divergente INTEGER,"
+        " cotacao_as_of TEXT,"
+        " idade_cotacao_s INTEGER,"
+        " fonte TEXT,"
+        " versao_motor TEXT,"
+        " criado_em TEXT NOT NULL"
+        ")"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_execucoes_sombra_user_dia "
+        "ON execucoes_sombra(user_id, dia_pregao)"
+    )
+
     _migrate_identities_from_users(conn)
     conn.commit()
 
@@ -449,14 +516,108 @@ def kv_get(conn: sqlite3.Connection, key: str, default=None, user_id: Optional[s
         return default
 
 
-def kv_set(conn: sqlite3.Connection, key: str, value, user_id: Optional[str] = None) -> None:
+def kv_set(conn: sqlite3.Connection, key: str, value, user_id: Optional[str] = None,
+           *, commit: bool = True) -> None:
+    # `commit=False` (Fase 53, D-03): o executor do motor agrupa várias escritas
+    # numa `transacao()`; o commit próprio quebraria a atomicidade. O padrão
+    # True preserva todo call site existente.
     payload = json.dumps(value, ensure_ascii=False)
     conn.execute(
         "INSERT INTO kv(key, value) VALUES(?, ?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (_scoped(key, user_id), payload),
     )
+    if commit:
+        conn.commit()
+
+
+@contextmanager
+def transacao(conn: sqlite3.Connection):
+    """Transação explícita curta do executor do motor (Fase 53, D-03/R-01).
+
+    SÍNCRONA: proibido `await` dentro do bloco — scheduler e handlers
+    `async def` compartilham a mesma conexão da thread do event loop, e um
+    `await` deixaria outra corrotina escrever no meio da transação.
+    BEGIN IMMEDIATE, COMMIT ao sair, ROLLBACK em qualquer BaseException.
+    Recusa (fail-closed) conexão que já está em transação: não comita nem
+    reverte escrita alheia. Não usa `autocommit=` do sqlite3 (R-14).
+    """
+    if conn.in_transaction:
+        raise RuntimeError("transação alheia aberta na conexão; executor recusa (fail-closed)")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+_EXEC_OBRIGATORIAS = ("idade_cotacao_s", "fonte", "cotacao_as_of", "modo")
+_EXEC_COLS = ("user_id", "chave_idempotencia", "ordem_id", "ticker", "lado", "qtd",
+              "preco_gatilho", "hora_gatilho", "motivo_hora_gatilho", "preco_execucao",
+              "hora_execucao", "cotacao_as_of", "idade_cotacao_s", "fonte", "regra_id",
+              "versao_motor", "atrasada", "modo", "criado_em")
+
+
+def inserir_execucao(conn: sqlite3.Connection, linha: dict) -> int:
+    """INSERT em `execucoes` SEM commit: o chamador está dentro de `transacao`.
+    H-02: recusa linha sem idade/fonte/as_of da cotação ou sem modo."""
+    faltando = [c for c in _EXEC_OBRIGATORIAS if linha.get(c) is None]
+    if faltando:
+        raise ValueError("execução do motor sem " + ", ".join(faltando)
+                         + ": idade e fonte da cotação são obrigatórias")
+    dados = dict(linha)
+    dados.setdefault("criado_em", _now_iso())
+    cur = conn.execute(
+        f"INSERT INTO execucoes({', '.join(_EXEC_COLS)}) "
+        f"VALUES({', '.join('?' for _ in _EXEC_COLS)})",
+        tuple(dados.get(c) for c in _EXEC_COLS),
+    )
+    return cur.lastrowid
+
+
+def chaves_executadas(conn: sqlite3.Connection, user_id: str) -> frozenset:
+    """Chaves R8 já executadas por `on` para o usuário. Lê SÓ `execucoes` com
+    modo='on' — a sombra (tabela própria) nunca vira chave de idempotência."""
+    rows = conn.execute(
+        "SELECT chave_idempotencia FROM execucoes WHERE user_id = ? AND modo = 'on'",
+        (user_id,),
+    ).fetchall()
+    return frozenset(r[0] for r in rows)
+
+
+_SOMBRA_COLS = ("user_id", "dia_pregao", "ticker", "ordem_id", "tipo_marco",
+                "chave_idempotencia", "acao_motor", "regra_motor", "motivo_motor",
+                "preco_motor", "executou_legado", "preco_legado", "motivo_legado",
+                "rotulos", "divergente", "cotacao_as_of", "idade_cotacao_s", "fonte",
+                "versao_motor", "criado_em")
+
+
+def inserir_sombra(conn: sqlite3.Connection, linha: dict) -> None:
+    """Escrita isolada da trilha de sombra, com commit próprio (fora da
+    transação do executor). Sem UNIQUE: chave repetida é aceita."""
+    dados = dict(linha)
+    dados.setdefault("criado_em", _now_iso())
+    if isinstance(dados.get("rotulos"), (list, tuple)):
+        dados["rotulos"] = json.dumps(list(dados["rotulos"]), ensure_ascii=False)
+    conn.execute(
+        f"INSERT INTO execucoes_sombra({', '.join(_SOMBRA_COLS)}) "
+        f"VALUES({', '.join('?' for _ in _SOMBRA_COLS)})",
+        tuple(dados.get(c) for c in _SOMBRA_COLS),
+    )
     conn.commit()
+
+
+def listar_execucoes(conn: sqlite3.Connection, user_id: str, limite: int = 50) -> list:
+    """Só para teste e runbook (sem rota HTTP: exposição é Fase 4). Sempre
+    filtrado por user_id."""
+    cur = conn.execute(
+        "SELECT * FROM execucoes WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+        (user_id, int(limite)),
+    )
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 # --------------------- marcadores de execução de job ------------------------
