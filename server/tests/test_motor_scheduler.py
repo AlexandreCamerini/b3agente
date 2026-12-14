@@ -782,3 +782,317 @@ def test_contraste_guarda_antiga_diverge_no_periodo_1(monkeypatch):
     assert p1["marca"] == "lado_errado"
     c2, q1 = roda_api_cycle_caso_legitimo(monkeypatch, "on")
     assert q1["marca"] == "pendente" and p1["marca"] != q1["marca"]
+
+
+# ============================================================ Task 2: contas H-01
+def kv2(c, chave, uid="u2"):
+    return db.kv_get(c, chave, None, user_id=uid)
+
+
+def base_h01(*, positions=None, ag=None, app_mode="operador", extra=()):
+    """u1 sem marcos (nunca H-01) + u2 H-01 (sem serverEnabled). `extra`: (uid, positions, app_mode)."""
+    c = conn_real([], ag={"serverEnabled": False})
+    add_conta(c, "u2", positions if positions is not None else [pos_real(stop=9.85, alvo=15.0, avg=10.5)],
+              server=False, app_mode=app_mode, ag=ag)
+    for uid, pos, am in extra:
+        add_conta(c, uid, pos, server=False, app_mode=am)
+    return c
+
+
+PETR_FRESCO_ACIMA = dict(PETR4=(10.20, 10.10, 10.00, 10.30))
+PETR_FRESCO_STOP = dict(PETR4=(9.70, 10.10, 9.65, 10.30))
+
+
+def test_h01_chamada_so_para_operador_com_marcos_e_cache(monkeypatch):
+    c = base_h01(extra=[("u3", [pos_real(stop=9.85, alvo=15.0, avg=10.5)], "estudo"),
+                        ("u5", [pos_real(stop=None, alvo=None, avg=10.5)], "operador")])
+    cache_cotacoes(monkeypatch, D(10, 20, 30), **PETR_FRESCO_ACIMA)
+    chamadas = espiar_ciclos(monkeypatch)
+    tick(monkeypatch, c, "on", D(10, 20, 30), getter_off)
+    h01 = [x for x in chamadas if x["scope"] == "u2"]
+    assert len(h01) == 1
+    x = h01[0]
+    assert x["somente_protecao"] is True and x["snapshot_getter"] is None
+    assert x["option_quotes_getter"] is None and x["tick_em"] == D(10, 20, 30)
+    assert x["getter"] is agent._quotes_so_cache
+    assert [y for y in chamadas if y["scope"] in ("u3", "u5")] == []
+
+
+def test_h01_getter_so_le_cache_e_nada_de_rede(monkeypatch):
+    import httpx
+    c = base_h01()
+    cache_cotacoes(monkeypatch, D(10, 20, 30), **PETR_FRESCO_ACIMA)
+    chamadas_rede = []
+
+    async def boom(*a, **k):
+        chamadas_rede.append(1)
+        raise AssertionError("rede/getter de producao chamado para conta H-01")
+    monkeypatch.setattr(candle_provider, "get_quotes_exclusive", boom)
+    monkeypatch.setattr(httpx.AsyncClient, "get", boom, raising=False)
+    monkeypatch.setattr(httpx.AsyncClient, "post", boom, raising=False)
+    tick(monkeypatch, c, "on", D(10, 20, 30), getter_off)    # getter de producao levanta
+    assert chamadas_rede == []
+    linhas = [e for e in obslog.recent(500) if e.get("msg") == "motor h01 tick"]
+    assert len(linhas) == 1
+
+
+@pytest.mark.parametrize("cenario", ["sem_cache", "cache_velho"])
+def test_h01_sem_cache_fresco_e_silencioso(monkeypatch, cenario):
+    c = base_h01()
+    antes = {k: kv2(c, k) for k in ("agent", "agentLog", "positions", "cash", "history")}
+    for i, inst in enumerate((D(10, 20, 30), D(10, 40, 30), D(11, 0, 30))):
+        if cenario == "cache_velho":
+            cache_cotacoes(monkeypatch, inst, PETR4=(9.70, 10.10, 9.65, 10.30, inst - timedelta(hours=2)))
+        else:
+            cache_cotacoes(monkeypatch, inst)
+        agent.LAST_USER_RUN.clear()
+        tick(monkeypatch, c, "on", inst, getter_off)
+    depois = {k: kv2(c, k) for k in antes}
+    # o aviso diario "Operador desligado" (qa/41) e ANTERIOR e fica como hoje em todos os
+    # modos (D-04 revisao 1); fora ele o diario/eventos nao mudam nada
+    depois["agentLog"] = [e for e in depois["agentLog"]
+                          if not str(e.get("text", "")).startswith("Você tem stop/alvo armado")]
+    assert depois == antes, "nenhum evento, SEM cotacao, naoExecutado nem venda no diario"
+    assert n_execucoes_total(c) == 0
+
+
+def n_execucoes_total(c):
+    return c.execute("SELECT COUNT(*) FROM execucoes").fetchone()[0]
+
+
+def test_h01_modo_a_executar_vende_pelo_aplicar_e_usa_o_funil(monkeypatch):
+    c = base_h01(ag={"mode": "executar"})
+    aplicar_chamadas, funil = [], []
+    orig_ap, orig_fn = executor.aplicar, agent.push_eventos_executados
+
+    def ap(*a, **k):
+        aplicar_chamadas.append(1)
+        return orig_ap(*a, **k)
+
+    async def fn(conn, uid, r, notify):
+        funil.append(uid)
+        return await orig_fn(conn, uid, r, notify)
+    monkeypatch.setattr(executor, "aplicar", ap)
+    monkeypatch.setattr(agent, "push_eventos_executados", fn)
+    sem_cot = []
+
+    async def sem(*a, **k):
+        sem_cot.append(1)
+    monkeypatch.setattr(agent, "_push_sem_cotacao", sem)
+    cache_cotacoes(monkeypatch, D(10, 20, 30), **PETR_FRESCO_ACIMA)
+    tick(monkeypatch, c, "on", D(10, 20, 30), getter_off)
+    agent.LAST_USER_RUN.clear()
+    cache_cotacoes(monkeypatch, D(10, 40, 30), **PETR_FRESCO_STOP)
+    funil.clear()
+    tick(monkeypatch, c, "on", D(10, 40, 30), getter_off)
+    assert len(aplicar_chamadas) == 1
+    rows = c.execute("SELECT user_id, regra_id FROM execucoes").fetchall()
+    assert len(rows) == 1 and rows[0][0] == "u2"
+    h = kv2(c, "history")
+    assert len(h) == 1 and h[0].get("regra_id")
+    assert funil.count("u2") == 1 and sem_cot == []
+
+
+@pytest.mark.parametrize("mode", [None, "sinalizar"])
+def test_h01_modo_b_sinalizar_gera_um_sinal_por_dia_e_nao_executa(monkeypatch, mode):
+    ag = {} if mode is None else {"mode": mode}
+    c = base_h01(ag=ag)
+    if mode is None:
+        a = kv2(c, "agent")
+        a.pop("mode", None)
+        a.pop("autonomous", None)
+        db.kv_set(c, "agent", a, user_id="u2")
+    cache_cotacoes(monkeypatch, D(10, 20, 30), **PETR_FRESCO_ACIMA)
+    tick(monkeypatch, c, "on", D(10, 20, 30), getter_off)
+    cart = {k: kv2(c, k) for k in ("positions", "cash", "history")}
+    for inst in (D(10, 40, 30), D(11, 0, 30), D(11, 20, 30)):
+        agent.LAST_USER_RUN.clear()
+        cache_cotacoes(monkeypatch, inst, **PETR_FRESCO_STOP)
+        tick(monkeypatch, c, "on", inst, getter_off)
+    sinais = [e for e in (kv2(c, "agent").get("events") or [])
+              if "Sinal do agente" in str(e.get("text", "")) and "PETR4" in str(e.get("text", ""))]
+    assert len(sinais) == 1, sinais
+    assert {k: kv2(c, k) for k in cart} == cart and n_execucoes_total(c) == 0
+
+
+def test_h01_nao_chama_entradas_nem_opcoes_no_tick_mas_a_passada_roda_completo(monkeypatch):
+    c = base_h01(ag={"entradaAuto": True})
+    db.kv_set(c, "optionPositions", [{"id": "o1", "underlying": "PETR4", "type": "put", "qty": 100}],
+              user_id="u2")
+    ent, opc = [], []
+
+    async def fe(*a, **k):
+        ent.append(a[1])
+        return a[5] if len(a) > 5 else 0
+
+    async def fo(*a, **k):
+        opc.append(a[1])
+        return a[4] if len(a) > 4 else 0
+    monkeypatch.setattr(agent, "_avaliar_entradas", fe)
+    monkeypatch.setattr(agent, "_avaliar_opcoes", fo)
+    cache_cotacoes(monkeypatch, D(10, 20, 30), **PETR_FRESCO_ACIMA)
+    tick(monkeypatch, c, "on", D(10, 20, 30), getter_off)
+    assert "u2" not in ent and "u2" not in opc, "tick H-01 nunca abre entrada nem opcao (D-04)"
+    # acordada por despertador: ciclo completo, semantica de hoje do /api/cycle
+    ent.clear()
+    opc.clear()
+    ciclos = []
+    orig = agent.run_cycle_for
+
+    async def w(conn, scope, g, origem="agendado", **kw):
+        ciclos.append(kw.get("somente_protecao", False))
+        return await orig(conn, scope, g, origem=origem, **kw)
+    monkeypatch.setattr(agent, "run_cycle_for", w)
+    relogio(monkeypatch, D(10, 25, 30))
+    despertador.acordar("u2", "agendado")
+
+    async def qs(tickers):
+        return {t: {"t": t, "price": 10.2, "asOf": int(D(10, 25, 0).timestamp()), "source": "brapi",
+                    "frescor": frescor.avaliar(int(D(10, 25, 0).timestamp()), D(10, 25, 30))}
+                for t in tickers}
+    asyncio.run(agent._passada_rapida(c, asyncio.Event(), qs, None, None, None))
+    assert ciclos == [False]
+
+
+def test_h01_respeita_intervalo_da_conta(monkeypatch):
+    c = base_h01(ag={"intervalMin": 20})
+    cache_cotacoes(monkeypatch, D(10, 20, 30), **PETR_FRESCO_ACIMA)
+    chamadas = espiar_ciclos(monkeypatch)
+    tick(monkeypatch, c, "on", D(10, 20, 30), getter_off)
+    tick(monkeypatch, c, "on", D(10, 30, 30), getter_off)     # 10 min < 20 min: nao roda
+    assert len([x for x in chamadas if x["scope"] == "u2"]) == 1
+    tick(monkeypatch, c, "on", D(10, 40, 30), getter_off)
+    assert len([x for x in chamadas if x["scope"] == "u2"]) == 2
+
+
+def test_h01_linha_motor_h01_tick_com_contadores(monkeypatch):
+    c = base_h01(positions=[pos_real(t="PETR4", stop=9.85, alvo=15.0, avg=10.5),
+                            pos_real(t="VALE3", stop=60.0, alvo=90.0, avg=70.0, posicaoId="p2")],
+                 extra=[("u4", [pos_real(t="ITUB4", stop=30.0, alvo=40.0, avg=33.0, posicaoId="p3")], "operador")])
+    inst = D(10, 20, 30)
+    cache_cotacoes(monkeypatch, inst, PETR4=(10.20, 10.10, 10.00, 10.30),
+                   ITUB4=(34.0, 33.5, 33.4, 34.2, inst - timedelta(hours=2)))
+    espiar_ciclos(monkeypatch)
+    tick(monkeypatch, c, "on", inst, getter_off)
+    linhas = [e for e in obslog.recent(500) if e.get("msg") == "motor h01 tick"]
+    assert len(linhas) == 1 and linhas[0]["cat"] == "agent"
+    ex = linhas[0].get("extra") or linhas[0]
+    cont = {k: str(ex[k]) for k in ("modo", "contas", "tickers", "sem_cache", "cache_velho",
+                                    "cache_fresco", "executou", "decidiu")}
+    assert cont == {"modo": "on", "contas": "2", "tickers": "3", "sem_cache": "1", "cache_velho": "1",
+                    "cache_fresco": "1", "executou": "0", "decidiu": "1"}, cont
+    # sem conta H-01 no tick: nenhuma linha
+    obslog.reset()
+    c2 = conn_real([], ag={"serverEnabled": False})
+    tick(monkeypatch, c2, "on", inst, getter_off)
+    assert [e for e in obslog.recent(500) if e.get("msg") == "motor h01 tick"] == []
+
+
+def test_h01_sombra_usa_sombra_somente_e_nao_roda_ciclo(monkeypatch):
+    c = base_h01(ag={"mode": "executar"})
+    cache_cotacoes(monkeypatch, D(10, 20, 30), **PETR_FRESCO_STOP)
+    chamadas = espiar_ciclos(monkeypatch)
+    sombras = []
+    orig = executor.sombra_somente
+    monkeypatch.setattr(executor, "sombra_somente",
+                        lambda conn, esc, agora, **k: (sombras.append((esc, k.get("tick_em"))), orig(conn, esc, agora, **k))[1])
+    antes = {k: kv2(c, k) for k in ("positions", "cash", "history")}
+    tick(monkeypatch, c, "sombra", D(10, 20, 30), getter_off)
+    assert sombras == [("u2", D(10, 20, 30))]
+    assert [x for x in chamadas if x["scope"] == "u2"] == []
+    assert {k: kv2(c, k) for k in antes} == antes
+    ex = [e for e in obslog.recent(500) if e.get("msg") == "motor h01 tick"][0]
+    e2 = ex.get("extra") or ex
+    assert (str(e2["modo"]), str(e2["executou"]), str(e2["decidiu"])) == ("sombra", "0", "1")
+
+
+def test_h01_off_ignora_a_conta(monkeypatch):
+    c = base_h01()
+    cache_cotacoes(monkeypatch, D(10, 20, 30), **PETR_FRESCO_ACIMA)
+    chamadas = espiar_ciclos(monkeypatch)
+    sombras = []
+    monkeypatch.setattr(executor, "sombra_somente", lambda *a, **k: sombras.append(1))
+    tick(monkeypatch, c, "off", D(10, 20, 30), getter_off)
+    assert [x for x in chamadas if x["scope"] == "u2"] == [] and sombras == []
+
+
+def test_aviso_operador_desligado_igual_em_todos_os_modos(monkeypatch):
+    saidas = {}
+    for modo in ("off", "sombra", "on"):
+        c = base_h01()
+        espiar_ciclos(monkeypatch)
+        env(monkeypatch, modo)
+        saidas[modo] = (agent.list_protecao_sem_operador(c), agent._avisar_protecao_sem_operador(c))
+    assert saidas["off"] == saidas["sombra"] == saidas["on"] == (["u2"], 1)
+
+
+def test_h01_marcador_paridade_on_sombra(monkeypatch):
+    inst = D(10, 20, 30)
+    res = {}
+    for modo in ("on", "sombra"):
+        novo_cenario()
+        c = base_h01(positions=[pos_real(t="PETR4", stop=9.85, alvo=15.0, avg=10.5),
+                                pos_real(t="VALE3", stop=None, alvo=None, avg=70.0, posicaoId="p2")])
+        cache_cotacoes(monkeypatch, inst, PETR4=(10.20, 10.10, 10.00, 10.30),
+                       VALE3=(70.0, 70.0, 69.5, 70.5))
+        tick(monkeypatch, c, modo, inst, getter_off)
+        v = db.kv_get(c, "motorPisoArmacao", None, user_id=None) or {}
+        res[modo] = v.get("tickers")
+    assert res["on"] and set(res["on"]) == {"PETR4", "VALE3"}
+    assert res["on"] == res["sombra"]
+
+
+def test_h01_marca_diverge_on_sombra(monkeypatch):
+    passos = [(D(10, 12, 30), 27.89, D(10, 12, 0)), (D(10, 27, 30), 28.10, D(10, 27, 0))]
+    res = {}
+    for modo in ("on", "sombra"):
+        novo_cenario()
+        c = base_h01(positions=[rent_pos(marcoNaoValidado=marca_sem_c())], ag={"intervalMin": 5})
+        estados = []
+        for inst, preco, as_of in passos:
+            cache_cotacoes(monkeypatch, inst, RENT3=(preco, 27.60, 27.50, 28.20, as_of))
+            agent.LAST_USER_RUN.clear()
+            tick(monkeypatch, c, modo, inst, getter_off)
+            p = kv2(c, "positions")[0]
+            m = (p.get("marcoNaoValidado") or {}).get("stop")
+            estados.append((m.get("estado") if isinstance(m, dict) else None, p["qty"]))
+        v = (db.kv_get(c, "motorPisoArmacao", None, user_id=None) or {}).get("tickers") or {}
+        res[modo] = (c, estados, v.get("RENT3"))
+    (c_on, e_on, p_on), (c_sb, e_sb, p_sb) = res["on"], res["sombra"]
+    assert e_on == [("lado_errado", 500), (None, 500)] and n_execucoes_total(c_on) == 0, e_on
+    # 2026-12-13 (Simplificacao da sombra): sombra_somente nao persiste marca e o legado nao
+    # roda para H-01; a marca segue pendente. Divergencia da trajetoria da marca, sem linha
+    # divergente de (RENT3, stop) (nenhum lado executa), documentada no runbook (53-12).
+    assert e_sb == [("pendente", 500), ("pendente", 500)], e_sb
+    assert divergentes(c_sb) == [] and divergentes(c_on) == []
+    assert p_on == p_sb and "10:12:00" in json.dumps(p_on, default=str)   # 1o asOf valido
+
+
+def test_zero_requisicao_nova_mesmas_chamadas_em_off_sombra_on(monkeypatch):
+    contagens = {}
+    for modo in ("off", "sombra", "on"):
+        novo_cenario()
+        c = conn_real([pos_real()], ag={"intervalMin": 5})
+        add_conta(c, "u2", [pos_real(t="PETR4", stop=9.85, alvo=15.0, avg=10.5),
+                            pos_real(t="VALE3", stop=60.0, alvo=90.0, avg=70.0, posicaoId="p2")])
+        inst = D(10, 20, 30)
+        cache_cotacoes(monkeypatch, inst, PETR4=(10.20, 10.10, 10.00, 10.30),
+                       VALE3=(70.0, 70.0, 69.5, 70.5))
+        vistos = {"quotes": [], "snap": [], "opt": []}
+
+        async def q(tickers, _v=vistos):
+            _v["quotes"].append(tuple(sorted(tickers)))
+            return {}
+
+        async def sn(*a, _v=vistos, **k):
+            _v["snap"].append(a)
+            return None
+
+        async def op(*a, _v=vistos, **k):
+            _v["opt"].append(a)
+            return None
+        tick(monkeypatch, c, modo, inst, q, snapshot_getter=sn, option_quotes_getter=op)
+        contagens[modo] = {k: sorted(v) for k, v in vistos.items()}
+    assert contagens["off"] == contagens["sombra"] == contagens["on"], contagens
+    todas = [t for tt in contagens["on"]["quotes"] for t in tt]
+    assert "VALE3" not in todas, "a conta H-01 nao gera requisicao: so u1 usa o getter de producao"
