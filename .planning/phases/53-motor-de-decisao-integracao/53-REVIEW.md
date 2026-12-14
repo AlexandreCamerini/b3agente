@@ -90,6 +90,20 @@ A aritmética de dinheiro está centralizada em `store.venda_nucleo` e o executo
 **Issue:** Todos são acessados só do event loop hoje (ciclo e passada são `async` no mesmo loop), então sem corrida. Se algum chamador passar a rodar `ciclo_a1`/`sombra` em thread-pool (o próprio `sombra_somente` é "SÍNCRONA"), há mutação concorrente de dict durante iteração em `medir_abertura` (`for k in [k for k in _MEDIDOS...]`) e `_dia_estado`. Registrar a premissa "só no loop" em docstring evita regressão.
 **Fix:** Comentário de invariante ou `threading.Lock` fino.
 
+## Resolução
+
+Aplicada em 2026-12-14 (gsd-code-fixer). Escopo: Critical + Warning; Info fora de escopo.
+
+| Achado | Resultado | Commit |
+|--------|-----------|--------|
+| WR-01 | fixed | f19a37c3 — `executor.falha_total_ciclo` (conta + aviso `avisoFalhaInterna`/`naoExecutado` após o limite, deduplicado por dia); agent.py chama no `except` de `ciclo_a1`. A1 legado segue desligado em `on` (D-03). O zeramento do contador no sucesso já existia (`ciclo_a1`, ramo sem `afetados`). |
+| WR-02 | fixed | 02f1786c — só `UNIQUE constraint failed` vira `ja_executada`; demais `IntegrityError` viram `falha_interna` (log de erro, nada gravado, entra em `afetados`). |
+| WR-03 | fixed | f6aa16bb — `venda_nucleo` recusa preço None/bool/não numérico/NaN/inf/<=0 com `ValueError("Preço de venda inválido...")` antes de tocar estado; `aplicar` converte em `falha_interna` com rollback (sem chamada nova no bloco, guardião AST intacto). Golden `test_motor_off_equivalencia` verde, não regenerado. |
+| WR-04 | fixed | 67632e68 — `despertador.acordar` devolve False sem laço (ou laço fechado); `/api/cycle` e run-now respondem `acordado: False` com mensagem honesta; `_passada_rapida` reenfileira no `except` (log obslog, teto de 3 falhas seguidas por escopo para não girar). Guardiões `test_acordar_sem_loop_enfileira`, `test_cycle_on_pregao_so_acorda`, `test_run_now_on_acorda_sem_executar` atualizados com NOTA datada (contrato mudou). Pedido descartado por kill-switch/fora do pregão em `_passada_rapida` mantido: é fail-closed documentado. |
+| WR-05 | skipped — decisão de desenho (D-13 item 6) | — (rollback D-02; ver DECISIONS.md e docs/OPERACAO-motor-executor.md) |
+
+Testes: `test_motor_*.py`, `test_marcos_rotas.py`, `test_skill_ref.py` verdes (638 + 49 passed, 1 skipped).
+
 ---
 
 _Reviewed: 2026-12-14_
