@@ -61,6 +61,9 @@ def _pos(m, uid, t="PETR4"):
 
 
 def test_put_recusa_geometria_do_iphone_com_400(monkeypatch):
+    # NOTA 2026-12-12 Fase 53 (D-07/H-03/R-06): contrato de off; em on o PUT sem cotação válida grava com
+    # marca não validado e o lado errado contra cotação válida é 422 — ver test_motor_rotas_on.py.
+    monkeypatch.delenv("B3_MOTOR_EXECUTOR", raising=False)
     c, m, h, uid = _cliente(monkeypatch)
     store.buy(m._conn, "PETR4", 100, 23.01, user_id=uid)
     antes = store.get(m._conn, "positions", user_id=uid)
@@ -88,6 +91,9 @@ def test_put_gestao_auto_sem_preco(monkeypatch):
 
 
 def test_put_sem_cotacao_valida_contra_close_do_snapshot(monkeypatch):
+    # NOTA 2026-12-12 Fase 53 (D-07/H-03/R-06): contrato de off; em on o PUT sem cotação válida grava com
+    # marca não validado e o lado errado contra cotação válida é 422 — ver test_motor_rotas_on.py.
+    monkeypatch.delenv("B3_MOTOR_EXECUTOR", raising=False)
     c, m, h, uid = _cliente(monkeypatch, quote=None, snap=_snap(close=23.51))
     store.buy(m._conn, "PETR4", 100, 23.01, user_id=uid)
     r = c.put("/api/position/PETR4", json={"stop": 23.8}, headers=h)  # stop acima de 23,51
@@ -100,6 +106,9 @@ def test_put_sem_cotacao_valida_contra_close_do_snapshot(monkeypatch):
 
 
 def test_put_sem_cotacao_e_sem_snapshot_recusa_sem_gravar(monkeypatch):
+    # NOTA 2026-12-12 Fase 53 (D-07/H-03/R-06): contrato de off; em on o PUT sem cotação válida grava com
+    # marca não validado e o lado errado contra cotação válida é 422 — ver test_motor_rotas_on.py.
+    monkeypatch.delenv("B3_MOTOR_EXECUTOR", raising=False)
     c, m, h, uid = _cliente(monkeypatch, quote=None, snap=None)
     store.buy(m._conn, "PETR4", 100, 23.01, user_id=uid)
     r = c.put("/api/position/PETR4", json={"stop": 22.0}, headers=h)
