@@ -416,12 +416,19 @@ PUSH_CORPOS_NAO_EXECUTADO = {
         "lastro": "Cotação {preco} atingiu o {marco}. Venda simulada não feita: ações travadas como lastro de CALL coberta.",
         # 261211-psj (2026-12-11, R1): dado de pregão anterior/sem carimbo/atrasado. Só {preco} e {marco}.
         "cotacao_atrasada": "Cotação {preco} atingiu o {marco}, mas o dado está atrasado. A venda simulada espera cotação do pregão atual.",
+        # 2026-12-12 Fase 53 (53-06): motivos do motor de decisão; só {preco} e {marco}, ≤110 formatados.
+        "sem_abertura_confiavel": "Cotação {preco} atingiu o {marco}, mas a abertura de hoje não está confirmada. Venda simulada em espera.",
+        "lado_errado_ao_salvar": "Cotação {preco} atingiu o {marco}: a 1ª cotação válida depois do salvamento já estava do lado errado.",
+        "falha_interna": "Cotação {preco} atingiu o {marco}. Venda simulada não feita por falha interna; nova tentativa a cada ciclo.",
     },
     "educacional": {
         "teto_diario": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: o teto diário de operações ({limite}) já foi usado.",
         "teto_operacao": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: a operação passa do teto de {limite}.",
         "lastro": "A cotação de {preco} atingiu o {marco}. Nada foi vendido: ações travadas como lastro de CALL coberta.",
         "cotacao_atrasada": "A cotação de {preco} atingiu o {marco}, mas está atrasada. Nada foi vendido: aguarda cotação do pregão atual.",
+        "sem_abertura_confiavel": "A cotação de {preco} atingiu o {marco}, mas a abertura de hoje não está confirmada. Nada foi vendido.",
+        "lado_errado_ao_salvar": "A cotação de {preco} atingiu o {marco}: a 1ª cotação válida depois do salvamento já estava do lado errado.",
+        "falha_interna": "A cotação de {preco} atingiu o {marco}. Nada foi vendido por falha interna; nova tentativa a cada ciclo.",
     },
 }
 

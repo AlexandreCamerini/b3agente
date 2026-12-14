@@ -288,8 +288,12 @@ def test_titulo_nao_executado_cabe_e_diz_simulado(modo, tag):
 @pytest.mark.parametrize("modo", ["operador", "educacional", "marciano"])
 @pytest.mark.parametrize("tipo", ["stop", "alvo"])
 # 261211-psj (2026-12-11): + motivo "cotacao_atrasada" (R1, frescor da cotação).
+# 2026-12-12 Fase 53: + sem_abertura_confiavel, lado_errado_ao_salvar, falha_interna
 @pytest.mark.parametrize("motivo,limite", [("teto_diario", 10), ("teto_operacao", 100000.0), ("lastro", None),
-                                           ("cotacao_atrasada", None)])
+                                           ("cotacao_atrasada", None),
+                                           ("sem_abertura_confiavel", None),
+                                           ("lado_errado_ao_salvar", None),
+                                           ("falha_interna", None)])
 def test_corpo_nao_executado_cabe_virgula_pt_br_sem_proibidos(modo, tipo, motivo, limite):
     c = skill_ref.push_corpo_nao_executado(modo, tipo, motivo,
                                            {"preco": 1234.56, "limite": limite}, "fb")
