@@ -1114,6 +1114,10 @@ def venda_nucleo(positions, cash, history, t: str, price: float, qty: int, motiv
     memória). `extra` (ex.: regra_id, execucao_id) entra na entrada do
     histórico só quando fornecido; `data` default `now_str()`.
     Devolve (positions, cash, history, pnl, entrada)."""
+    # WR-03 (fail-closed, princípio 4/5): preço ausente/NaN/inf/<=0 nunca vira dinheiro.
+    if isinstance(price, bool) or not isinstance(price, (int, float)) \
+            or not math.isfinite(price) or price <= 0:
+        raise ValueError("Preço de venda inválido: deve ser um número finito maior que zero.")
     pos = next((p for p in positions if p["t"] == t), None)
     if pos is None:
         raise ValueError(f"Não há posição em {t} para vender.")

@@ -465,3 +465,39 @@ def test_frase_falha_interna_e_sem_abertura(modo):
     assert "falha interna" in f and len(f) <= 110
     s = skill_ref.push_corpo_nao_executado(modo, "alvo", "sem_abertura_confiavel", {"preco": 1234.56}, "fb")
     assert "abertura" in s and len(s) <= 110
+
+
+# ------------------------------------------------------------------ WR-03
+@pytest.mark.parametrize("preco", [None, float("nan"), float("inf"), 0, -1.0, True, "37.5"])
+def test_venda_nucleo_recusa_preco_invalido_sem_tocar_estado(preco):
+    pos = [{"t": "PETR4", "qty": 100, "avg": 40.0}]
+    cash, hist = 1000.0, []
+    with pytest.raises(ValueError, match="Preço de venda inválido"):
+        store.venda_nucleo(pos, cash, hist, "PETR4", preco, 100, "stop", "automatico")
+    assert pos == [{"t": "PETR4", "qty": 100, "avg": 40.0}] and cash == 1000.0 and hist == []
+
+
+def test_venda_nucleo_preco_valido_inalterado():
+    novas, cash, hist, pnl, ent = store.venda_nucleo(
+        [{"t": "PETR4", "qty": 100, "avg": 40.0}], 1000.0, [], "PETR4", 37.5, 100, "stop",
+        "automatico", data="d")
+    assert novas == [] and cash == 4750.0 and pnl == -250.0 and ent["price"] == 37.5
+
+
+def test_aplicar_preco_invalido_vira_falha_interna_e_reverte():
+    c = _conn()
+    antes = _estado(c)
+    exe = _decisao().execucao
+    from dataclasses import replace
+    dec = _decisao(execucao=replace(exe, preco_execucao=float("nan")))
+    r = _aplicar(c, dec=dec)
+    assert not r.executada and r.motivo == "falha_interna"
+    assert _estado(c) == antes and _n_exec(c) == 0 and not c.in_transaction
+
+
+def test_sell_preco_invalido_nao_corrompe_caixa():
+    c = _conn()
+    antes = _estado(c)
+    with pytest.raises(ValueError, match="Preço de venda inválido"):
+        store.sell(c, "PETR4", float("nan"), user_id="u1")
+    assert _estado(c) == antes

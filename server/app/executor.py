@@ -92,6 +92,7 @@ def aplicar(conn, escopo, decisao, ordem, par, *, agora) -> ResultadoAplicar:
     saida = None          # motivo de saída sem escrita
     resultado = None      # (pnl, entrada, execucao_id) quando gravou
     erro_banco = None
+    erro_venda = None
     transacao_alheia = False
     try:
         with store.ORDER_LOCK:
@@ -135,10 +136,14 @@ def aplicar(conn, escopo, decisao, ordem, par, *, agora) -> ResultadoAplicar:
                             saida = "teto_operacao"
                         else:
                             exec_id = db.inserir_execucao(conn, linha)
-                            positions, cash, history, pnl, entrada = store.venda_nucleo(
-                                positions, cash, history, ordem.ticker, preco, qtd, marco,
-                                "automatico", extra={"regra_id": exe.regra_id,
-                                                     "execucao_id": exec_id})
+                            try:
+                                positions, cash, history, pnl, entrada = store.venda_nucleo(
+                                    positions, cash, history, ordem.ticker, preco, qtd, marco,
+                                    "automatico", extra={"regra_id": exe.regra_id,
+                                                         "execucao_id": exec_id})
+                            except ValueError as e:  # WR-03: recusa do núcleo (preço inválido...)
+                                erro_venda = str(e)  # sem chamada nova no bloco (guardião)
+                                raise
                             db.kv_set(conn, "positions", positions, user_id=escopo, commit=False)
                             db.kv_set(conn, "cash", cash, user_id=escopo, commit=False)
                             db.kv_set(conn, "history", history, user_id=escopo, commit=False)
@@ -155,6 +160,14 @@ def aplicar(conn, escopo, decisao, ordem, par, *, agora) -> ResultadoAplicar:
             obslog.log("motor", "executor: violação de integridade que não é a chave R8",
                        level="error", ordem=ordem.id, t=ordem.ticker, erro=str(e))
             saida, resultado = "falha_interna", None
+    except ValueError:
+        if erro_venda is None:
+            raise  # ValueError de outra origem (não é a recusa do núcleo): propaga como antes
+        # WR-03: venda_nucleo recusou (ex.: preço inválido). A transação já voltou: caixa e
+        # posição intactos. Falha interna visível, nunca silêncio.
+        obslog.log("motor", "executor: venda_nucleo recusou a venda", level="error",
+                   ordem=ordem.id, t=ordem.ticker, erro=erro_venda)
+        saida, resultado = "falha_interna", None
     except sqlite3.OperationalError as e:
         # Lock do SQLite depois do busy_timeout (inclusive no BEGIN IMMEDIATE). Sem retentativa
         # aqui: a chave R8 não foi gravada, o ciclo seguinte decide de novo e R8 evita duplicar.
