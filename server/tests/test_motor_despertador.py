@@ -17,7 +17,10 @@ def _limpo():
 
 
 def test_acordar_sem_loop_enfileira():
-    assert despertador.acordar("u1", "imediato") is True
+    # NOTA 2026-12-14 (WR-04): antes assertava `is True`; o contrato mudou: sem laço registrado
+    # o pedido SÓ enfileira e `acordar` devolve False (a rota não pode prometer "em instantes").
+    assert despertador.acordar("u1", "imediato") is False
+    assert despertador.ativo() is False
     assert despertador.pendentes() == {"u1"}
     despertador.acordar(None, "manual")
     assert despertador.pendentes() == {"u1", "__anon__"}
@@ -104,3 +107,22 @@ def test_registrar_sem_pendentes_nao_seta():
         assert not ev.is_set()
 
     asyncio.run(main())
+
+
+def test_acordar_com_loop_registrado_devolve_true_e_ativo():
+    async def main():
+        ev = asyncio.Event()
+        despertador.registrar(asyncio.get_running_loop(), ev)
+        assert despertador.ativo() is True
+        assert despertador.acordar("u1", "imediato") is True
+        await asyncio.wait_for(ev.wait(), 1)
+    asyncio.run(main())
+
+
+def test_acordar_com_loop_fechado_devolve_false_e_mantem_a_fila():
+    loop = asyncio.new_event_loop()
+    ev = asyncio.Event()
+    despertador.registrar(loop, ev)
+    loop.close()
+    assert despertador.acordar("u1", "imediato") is False
+    assert despertador.pendentes() == {"u1"}

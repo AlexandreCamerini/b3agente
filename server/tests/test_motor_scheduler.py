@@ -1096,3 +1096,29 @@ def test_zero_requisicao_nova_mesmas_chamadas_em_off_sombra_on(monkeypatch):
     assert contagens["off"] == contagens["sombra"] == contagens["on"], contagens
     todas = [t for tt in contagens["on"]["quotes"] for t in tt]
     assert "VALE3" not in todas, "a conta H-01 nao gera requisicao: so u1 usa o getter de producao"
+
+
+# ===================================================================== WR-04
+def test_passada_rapida_que_levanta_reenfileira_e_loga(monkeypatch):
+    env(monkeypatch, "on")
+    relogio(monkeypatch, D(10, 20, 30))
+    c = conn_real([pos_real()])
+    agent._FALHAS_PASSADA.clear()
+
+    async def quebra(conn, scope, quotes_getter, origem="agendado", **kw):
+        raise RuntimeError("banco caiu")
+    monkeypatch.setattr(agent, "run_cycle_for", quebra)
+    despertador.acordar("u1", "imediato")
+    ev = asyncio.Event()
+
+    async def main():
+        return await agent._passada_rapida(c, ev, getter_vazio, None, None, None)
+    assert asyncio.run(main()) == 1
+    assert "u1" in despertador.pendentes(), "falha não pode descartar o pedido"
+    # limite: depois de _MAX_RETENTATIVAS_PASSADA falhas seguidas o pedido cai (não gira para sempre)
+    for _ in range(agent._MAX_RETENTATIVAS_PASSADA):
+        despertador.drenar()
+        despertador.acordar("u1", "imediato")
+        asyncio.run(main())
+    assert "u1" not in despertador.pendentes()
+    agent._FALHAS_PASSADA.clear()

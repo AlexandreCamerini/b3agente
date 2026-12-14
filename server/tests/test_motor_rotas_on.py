@@ -88,7 +88,16 @@ def _cache_brapi(preco, agora, idade_s=0, t="MGLU3"):
 
 
 # ------------------------------------------------------------------ Task 2
+def _laco_de_pe():
+    """WR-04: as rotas só dizem "acordado" se há laço registrado (aqui, um loop sem rodar)."""
+    loop = asyncio.new_event_loop()
+    despertador.registrar(loop, asyncio.Event())
+    return loop
+
+
 def test_cycle_on_pregao_so_acorda(monkeypatch):
+    # NOTA 2026-12-14 (WR-04): registra um laço; sem laço a rota agora é honesta (teste abaixo).
+    loop = _laco_de_pe()
     c, m, h, uid, chamadas = _cliente(monkeypatch)
     store.buy(m._conn, "PETR4", 100, 40.0, user_id=uid)
 
@@ -166,6 +175,8 @@ def test_cycle_on_killswitch_nao_acorda(monkeypatch):
 
 
 def test_run_now_on_acorda_sem_executar(monkeypatch):
+    # NOTA 2026-12-14 (WR-04): registra um laço; sem laço a rota agora é honesta (teste abaixo).
+    loop = _laco_de_pe()
     c, m, h, uid, chamadas = _cliente(monkeypatch)
     r = c.post("/api/agent/run-now", headers=h)
     assert r.status_code == 200, r.text
@@ -409,3 +420,24 @@ def test_put_on_anonimo_nao_acorda(monkeypatch):
     r = c.put("/api/position/PETR4", json={"stop": 38.0})
     assert r.status_code == 200, r.text
     assert despertador.pendentes() == set()
+
+
+# ------------------------------------------------------------------ WR-04
+def test_cycle_on_sem_laco_nao_promete_em_instantes(monkeypatch):
+    c, m, h, uid, chamadas = _cliente(monkeypatch)
+    assert not despertador.ativo()
+    r = c.post("/api/cycle", headers=h)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["acordado"] is False and "cicloEmAndamento" not in j
+    assert "em instantes" not in j["mensagem"] and "fila" in j["mensagem"]
+    assert despertador.pendentes() == {uid}   # o pedido não se perde
+
+
+def test_run_now_on_sem_laco_nao_diz_em_andamento(monkeypatch):
+    c, m, h, uid, chamadas = _cliente(monkeypatch)
+    r = c.post("/api/agent/run-now", headers=h)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["acordado"] is False and "cicloEmAndamento" not in j
+    assert "fila" in j["mensagem"] and "Ciclo iniciado" not in j["mensagem"]

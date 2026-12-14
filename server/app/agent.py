@@ -2197,6 +2197,10 @@ async def _avisar_gatilhos(conn) -> int:
 _REENFILEIRA_APOS_S = 1.0   # escopo ocupado volta à fila daqui a 1 s (não gira em CPU)
 
 
+_FALHAS_PASSADA: dict = {}          # WR-04: escopo -> falhas seguidas de run_cycle_for na passada
+_MAX_RETENTATIVAS_PASSADA = 3
+
+
 async def _passada_rapida(conn, evento, quotes_getter, notify_push, snapshot_getter,
                           option_quotes_getter) -> int:
     """D-06: roda `run_cycle_for` SÓ dos escopos que as rotas pediram (despertador),
@@ -2240,13 +2244,25 @@ async def _passada_rapida(conn, evento, quotes_getter, notify_push, snapshot_get
                 despertador.reenfileirar(uid, origem)
                 reenfileirados += 1
                 continue
+            _FALHAS_PASSADA.pop(escopo, None)
             obslog.log("agent", "passada rápida", level="info", origem=origem,
                        uid=str(uid or "anon")[:8], latenciaS=round(latencia, 2),
                        executadas=r.get("executed", 0))
             if uid:
                 await push_eventos_executados(conn, uid, r, notify_push)
         except Exception as e:  # noqa: BLE001 — um escopo ruim não derruba a passada
-            print(f"[agent] passada rápida de {str(escopo)[:8]}… falhou: {e}")
+            # WR-04: o pedido já foi drenado; sem reenfileirar ele se perderia até o próximo tick.
+            n = _FALHAS_PASSADA.get(escopo, 0) + 1
+            _FALHAS_PASSADA[escopo] = n
+            if n <= _MAX_RETENTATIVAS_PASSADA:
+                obslog.log("agent", "passada rápida falhou; escopo reenfileirado", level="error",
+                           uid=str(escopo)[:8], tentativa=n, erro=repr(e))
+                despertador.reenfileirar(uid, origem)
+                reenfileirados += 1
+            else:  # não gira para sempre num escopo quebrado; o tick regular segue protegendo
+                _FALHAS_PASSADA.pop(escopo, None)
+                obslog.log("agent", "passada rápida falhou de novo; pedido descartado até o tick",
+                           level="error", uid=str(escopo)[:8], tentativas=n, erro=repr(e))
     if reenfileirados:
         # `reenfileirar` acorda o laço na hora; sem este respiro o escopo ocupado
         # giraria em CPU. Deixa o set pendente rodar, zera e re-arma em 1 s.

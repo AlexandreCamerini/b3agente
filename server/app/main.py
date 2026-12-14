@@ -5747,7 +5747,9 @@ async def _ciclo_com_push(scope: Optional[str], origem: str, push_em_background:
     if motor_insumos.modo() == "on" and _pregao_ciclo.in_market_hours():
         if agent_mod.kill_switch_on():
             return {"events": [], "executed": 0, "acordado": False, "killSwitch": True}
-        despertador.acordar(scope, origem)
+        if not despertador.acordar(scope, origem):
+            # WR-04: sem laço consumidor o pedido só ficou na fila; não prometer "em instantes".
+            return {"events": [], "executed": 0, "acordado": False, "semLaco": True}
         return {"events": [], "executed": 0, "acordado": True}
     res = await agent_mod.run_cycle_for(_conn, scope, candle_provider.get_quotes_exclusive, origem=origem,
                                         snapshot_getter=_snapshot_para_trailing,  # F2
@@ -5825,6 +5827,10 @@ async def cycle(scope: Optional[str] = Depends(current_scope)):
     if res.get("killSwitch"):  # Fase 53 D-10: em on o kill-switch não acorda nada; diz a verdade
         out["acordado"] = False
         out["mensagem"] = "Kill-switch global ligado: o servidor não está conferindo proteções agora."
+    elif res.get("semLaco"):  # WR-04: pedido na fila, mas o laço do servidor não está de pé
+        out["acordado"] = False
+        out["mensagem"] = ("O laço do servidor não está ativo agora: seu pedido ficou na fila e será "
+                           "atendido quando ele voltar. Nada foi conferido ainda.")
     elif res.get("acordado"):  # Fase 53 D-10: o pedido foi aceito, a execução é do laço
         out["acordado"] = True
         out["cicloEmAndamento"] = True
@@ -6021,8 +6027,13 @@ async def agent_run_now(user: dict = Depends(require_user)):
     out = {"ok": True, "iniciado": True,
            "mensagem": "Ciclo iniciado em segundo plano — acompanhe no Diário do operador."}
     if motor_insumos.modo() == "on":  # Fase 53 D-10: campos aditivos (o ciclo só acordou o laço)
-        out["acordado"] = True
-        out["cicloEmAndamento"] = True
+        if despertador.ativo():
+            out["acordado"] = True
+            out["cicloEmAndamento"] = True
+        else:  # WR-04: sem consumidor, não dizer que está em andamento
+            out["acordado"] = False
+            out["mensagem"] = ("O laço do servidor não está ativo agora: seu pedido ficou na fila e "
+                               "será atendido quando ele voltar. Nada foi conferido ainda.")
     return out
 
 

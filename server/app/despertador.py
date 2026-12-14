@@ -21,6 +21,8 @@ import threading
 import time
 from typing import Optional
 
+from . import obslog
+
 ANON = "__anon__"
 
 _LOCK = threading.Lock()
@@ -53,16 +55,28 @@ def desregistrar() -> None:
         _EVENTO = None
 
 
-def _setar(loop, evento) -> None:
+def _setar(loop, evento) -> bool:
     try:
         loop.call_soon_threadsafe(evento.set)
+        return True
     except RuntimeError as e:  # loop fechado (reinício/teardown): o pedido fica na fila
-        print(f"[despertador] loop indisponível, pedido mantido na fila: {e}")
+        obslog.log("despertador", "loop indisponível, pedido mantido na fila", level="warn",
+                   erro=str(e))
+        return False
+
+
+def ativo() -> bool:
+    """Há laço registrado para consumir a fila? (WR-04: a rota não pode dizer
+    "conferido em instantes" sem consumidor.)"""
+    with _LOCK:
+        return _LOOP is not None and _EVENTO is not None
 
 
 def acordar(escopo: Optional[str], origem: str = "manual") -> bool:
     """Enfileira o escopo e, se há laço registrado, acorda-o. Thread-safe.
-    Sem laço só enfileira (o `registrar` seguinte seta o evento)."""
+    Devolve True SÓ se há laço registrado e o evento foi acionado. Sem laço (ou laço
+    fechado) o pedido fica na fila (o `registrar` seguinte seta o evento) e devolve
+    False: quem chama não deve prometer execução imediata (WR-04)."""
     k = _chave(escopo)
     with _LOCK:
         anterior = _PEDIDOS.get(k)
@@ -70,8 +84,8 @@ def acordar(escopo: Optional[str], origem: str = "manual") -> bool:
         _PEDIDOS[k] = (origem, t0)
         loop, evento = _LOOP, _EVENTO
     if loop is not None and evento is not None:
-        _setar(loop, evento)
-    return True
+        return _setar(loop, evento)
+    return False
 
 
 def drenar() -> dict:
