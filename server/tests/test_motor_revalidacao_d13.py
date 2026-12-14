@@ -267,3 +267,386 @@ def test_item5_idade_da_referencia(salvo, ref_em, cruzado, certo):
     d, h, m = (14, 10, 5) if salvo.startswith("2026-12-12") else (11, 10, 12)
     assert rev(pos_(salvo=salvo, ref_em=ref_em), 27.89, h=h, m=m, d=d) == cruzado
     assert rev(pos_(salvo=salvo, ref_em=ref_em), 28.10, h=h, m=m, d=d) == certo
+
+
+# =========================================================================
+# Parte 2 (Task 2): decidir_escopo com o motor REAL
+# =========================================================================
+import json
+import os
+import tempfile
+
+import boris_engine
+from app import db, store
+from boris_engine.tipos import Acao, EstadoMotor, Lado, Ordem, TipoOrdem
+
+PAR = {"rules": {"stop": True, "alvo": True}}
+ESC = "u1"
+
+
+def _conn(positions):
+    d = tempfile.mkdtemp(prefix="b3_d13_")
+    c = db.connect(os.path.join(d, "b3.db"))
+    store.ensure_defaults(c, user_id=ESC)
+    db.kv_set(c, "positions", positions, user_id=ESC)
+    return c
+
+
+def _kvpos(c):
+    return db.kv_get(c, "positions", [], user_id=ESC)
+
+
+def _rent3(ref=28.4, estado="pendente", **kw):
+    p = pos_(ref=ref, estado=estado, **kw)
+    p["alvo"] = None
+    return p
+
+
+def _tick(c, preco, h, m, *, s=30, persistir=True, lacuna_s=180, ticker="RENT3", registrar=True,
+          quotes=None, tick_em="auto", posicoes=None, opts=None, **qkw):
+    qkw.setdefault("open", 27.6)
+    qkw.setdefault("low", 27.5)
+    qkw.setdefault("high", 28.2)
+    when = dt(11, h, m)
+    agora = dt(11, h, m, s)
+    db.kv_set(c, ee.CHAVE_ULTIMO_TICK, {"ts": agora.timestamp() - lacuna_s}, user_id=None)
+    te = ee.registrar_tick(agora, CAL) if (tick_em == "auto" and registrar) else (
+        None if tick_em in (None, "auto") else tick_em)
+    qd = quotes if quotes is not None else {ticker: quote(preco, when, **qkw)}
+    return ee.decidir_escopo(c, ESC, posicoes if posicoes is not None else _kvpos(c), opts or [],
+                             PAR, qd, agora, persistir_marcas=persistir, tick_em=te)
+
+
+def _exec(ctx):
+    return [d for d in ctx.decisoes if d.acao is Acao.EXECUTAR]
+
+
+def _puro(ordem_ctx, quote_dict, agora, criada_em, ultimo_tick=None):
+    """Contraste: o motor puro com o carimbo da vespera (sem piso)."""
+    o, _, _ = next(iter(ordem_ctx.ordens.values()))
+    import dataclasses
+    o = dataclasses.replace(o, criada_em=criada_em)
+    cot = motor_insumos.cotacao_do_getter("RENT3", quote_dict, agora, CAL)
+    return boris_engine.decidir(EstadoMotor(ordens=(o,), ultimo_tick_em=ultimo_tick),
+                                {"RENT3": cot}, agora, CAL)
+
+
+def _marcador(c):
+    v = db.kv_get(c, ee.CHAVE_PISO, None, user_id=None)
+    return v["tickers"] if v else {}
+
+
+def test_t1_com_referencia_vende_na_abertura_r2():
+    c = _conn([_rent3()])
+    ctx = _tick(c, 27.89, 10, 12, persistir=True, open=27.89, low=27.85, high=28.4)
+    ex = _exec(ctx)
+    assert [(d.regra_id, d.execucao.preco_execucao) for d in ex] == [("R2-GAP-ABERTURA", 27.89)]
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(10, 18, 0) and ctx.pisos["RENT3"] is None
+    assert "marcoNaoValidado" not in _kvpos(c)[0]            # gap_legitimo limpou a marca
+    assert _kvpos(c)[0]["stopCriadaEm"] == VESP              # carimbo nunca regravado
+
+
+def test_t1_variante_laco_ja_observando():
+    c = _conn([_rent3()])
+    _tick(c, 28.4, 10, 5, s=30, quotes={"RENT3": quote(28.4, dt(10, 17, 0))})  # cotação velha
+    ctx = _tick(c, 27.89, 10, 12, open=27.89, low=27.85, high=28.4)
+    assert [d.regra_id for d in _exec(ctx)] == ["R2-GAP-ABERTURA"]
+
+
+@pytest.mark.parametrize("ref", [None, 27.5])
+def test_t1_sem_referencia_ou_do_lado_errado_nao_executa(ref):
+    c = _conn([_rent3(ref=ref)])
+    ctx = _tick(c, 27.89, 10, 12)
+    assert _exec(ctx) == [] and ctx.ordens == {}
+    assert [b["motivo"] for b in ctx.bloqueios] == ["lado_errado_ao_salvar"]
+    assert _kvpos(c)[0]["marcoNaoValidado"]["stop"]["estado"] == "lado_errado"
+
+
+def test_mglu3_e_rearme_depois():
+    p = pos_(gatilho=9.85, ref=9.90, salvo="2026-12-11T11:40:00-03:00",
+             ref_em="2026-12-11T11:20:00-03:00", qty=100, stopCriadaEm="2026-12-11T11:40:00-03:00")
+    p["t"] = "MGLU3"
+    c = _conn([p])
+    kw = dict(ticker="MGLU3", open=9.9, low=9.7, high=10.0)
+    ctx = _tick(c, 9.75, 11, 41, **kw)
+    assert _exec(ctx) == [] and [b["motivo"] for b in ctx.bloqueios] == ["lado_errado_ao_salvar"]
+    assert _kvpos(c)[0]["marcoNaoValidado"]["stop"]["estado"] == "lado_errado"
+    ctx = _tick(c, 9.90, 11, 45, **kw)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["limpar_rearme"]
+    assert "marcoNaoValidado" not in _kvpos(c)[0]
+    assert _kvpos(c)[0]["stopCriadaEm"] == "2026-12-11T11:40:00-03:00"
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(11, 11, 45)                      # piso de rearme = as_of que limpou
+    ctx = _tick(c, 9.80, 11, 50, **kw)
+    ex = _exec(ctx)
+    assert [(d.regra_id, d.motivo, d.execucao.preco_execucao) for d in ex] == [
+        ("R3-PREGAO-CONTINUO", "gatilho_atingido", 9.8)]
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(11, 11, 41)                      # piso do marcador (9,75 de 11:41)
+
+
+@pytest.mark.parametrize("ref", [None, 27.5])
+def test_sombra_copia_local_sem_marca_e_kv_intacto(ref, monkeypatch):
+    c = _conn([_rent3(ref=ref)])
+    antes = json.dumps(_kvpos(c), sort_keys=True)
+    vistos = []
+    orig = ee.montar_ordens
+    monkeypatch.setattr(ee, "montar_ordens", lambda e, ps, par: (vistos.extend(ps), orig(e, ps, par))[1])
+    ctx = _tick(c, 27.89, 10, 12, persistir=False)
+    assert _exec(ctx) == [] and ctx.ordens == {}
+    assert [b["motivo"] for b in ctx.bloqueios] == ["lado_errado_ao_salvar"]   # sem duplicata
+    assert json.dumps(_kvpos(c), sort_keys=True) == antes
+    assert vistos[0]["stop"] is None and "stop" not in (vistos[0].get("marcoNaoValidado") or {})
+
+
+def test_sombra_t1_com_referencia_perde_a_marca_na_copia():
+    c = _conn([_rent3()])
+    antes = json.dumps(_kvpos(c), sort_keys=True)
+    ctx = _tick(c, 27.89, 10, 12, persistir=False, open=27.89, low=27.85, high=28.4)
+    assert [d.regra_id for d in _exec(ctx)] == ["R2-GAP-ABERTURA"]
+    assert json.dumps(_kvpos(c), sort_keys=True) == antes
+
+
+def test_mesmo_cal_na_revalidacao_e_no_decidir(monkeypatch):
+    vistos = []
+    orig_r, orig_d = ee.revalidar_nao_validado, ee.decidir
+    monkeypatch.setattr(ee, "revalidar_nao_validado",
+                        lambda pos, marco, q, agora, cal: (vistos.append(cal), orig_r(pos, marco, q, agora, cal))[1])
+    monkeypatch.setattr(ee, "decidir",
+                        lambda *a, **k: (vistos.append(a[3]), orig_d(*a, **k))[1])
+    _tick(_conn([_rent3()]), 27.89, 10, 12)
+    assert len(vistos) == 2 and vistos[0] is vistos[1]
+
+
+def test_gap_legitimo_usa_criada_em_da_vigencia():
+    """D-05 x D-13: a catraca subiu o stop hoje 10:30; o gap legitimo NAO usa salvoEm."""
+    p = _rent3(stopCriadaEm="2026-12-11T10:30:00-03:00")
+    c = _conn([p])
+    assert motor_insumos.cotacao_do_getter("RENT3", quote(27.95, dt(11, 11, 0), open=27.9, low=27.85,
+                                                           high=29.1), dt(11, 11, 0, 30), CAL).abertura == 27.9
+    ctx = _tick(c, 27.95, 11, 0, lacuna_s=210, open=27.9, low=27.85, high=29.1)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["gap_legitimo"]
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(11, 10, 30)
+    (d,) = _exec(ctx)
+    assert (d.regra_id, d.motivo, d.execucao.preco_execucao) == (
+        "R3-PREGAO-CONTINUO", "gatilho_atingido", 27.95)
+    assert d.execucao.hora_gatilho == dt(11, 11, 0) and d.execucao.atrasada is False
+    # contraste: criada_em = salvoEm (regressão) venderia o gap tardio a 27,90 com hora 10:00
+    errada = _puro(ctx, quote(27.95, dt(11, 11, 0), open=27.9, low=27.85, high=29.1),
+                   dt(11, 11, 0, 30), dt(10, 18, 0))
+    assert (errada[0].motivo, errada[0].execucao.preco_execucao) == (
+        "gap_da_abertura_executado_a_mercado", 27.9)
+    assert errada[0].execucao.hora_gatilho == dt(11, 10, 0)
+
+
+# ---------------------------------------------- marco_inativo e exceção por marco
+def _duas_posicoes():
+    hoje = "2026-12-11T10:30:00-03:00"
+    petr = {"t": "PETR4", "qty": 100, "avg": 30.0, "stop": 28.0, "alvo": None,
+            "posicaoId": "a", "stopCriadaEm": hoje,
+            "marcoNaoValidado": {"alvo": {"estado": "pendente", "salvoEm": VESP,
+                                          "precoRefSalvar": 29.0, "fonteRef": "brapi", "refEm": REF_EM}}}
+    vale = {"t": "VALE3", "qty": 100, "avg": 30.0, "stop": 28.0, "alvo": None,
+            "posicaoId": "b", "stopCriadaEm": hoje}
+    return petr, vale
+
+
+def _quotes2():
+    return {t: quote(27.9, dt(11, 11, 0), open=28.5, low=27.8, high=28.6) for t in ("PETR4", "VALE3")}
+
+
+def test_marco_inativo_nao_derruba_as_outras_posicoes():
+    petr, vale = _duas_posicoes()
+    c = _conn([petr, vale])
+    antes = json.dumps([petr, vale], sort_keys=True)
+    ctx = _tick(c, 0, 11, 0, quotes=_quotes2(), posicoes=[petr, vale])
+    assert sorted(d.ticker for d in _exec(ctx)) == ["PETR4", "VALE3"]
+    assert ctx.bloqueios == []
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["marco_inativo"]
+    assert json.dumps([petr, vale], sort_keys=True) == antes          # marca intacta
+
+
+def test_excecao_por_marco_vira_bloqueio_so_dele(monkeypatch):
+    petr, vale = _duas_posicoes()
+    petr["marcoNaoValidado"] = {}
+    vale["marcoNaoValidado"] = {"stop": {"estado": "pendente", "salvoEm": VESP,
+                                         "precoRefSalvar": 29.0, "fonteRef": "brapi", "refEm": REF_EM}}
+    petr["stop"] = 28.0
+    orig = ee.revalidar_nao_validado
+
+    def falha(pos, marco, q, agora, cal):
+        if pos["t"] == "VALE3":
+            raise RuntimeError("boom")
+        return orig(pos, marco, q, agora, cal)
+    monkeypatch.setattr(ee, "revalidar_nao_validado", falha)
+    petr.pop("marcoNaoValidado")
+    petr["marcoNaoValidado"] = {"stop": {"estado": "pendente", "salvoEm": VESP, "precoRefSalvar": 29.0,
+                                         "fonteRef": "brapi", "refEm": REF_EM}}
+    petr["stopCriadaEm"] = VESP
+    petr["marcoNaoValidado"]["stop"]["precoRefSalvar"] = 28.4
+    c = _conn([petr, vale])
+    ctx = _tick(c, 0, 11, 0, quotes=_quotes2(), posicoes=[petr, vale])
+    assert [b for b in ctx.bloqueios if b["t"] == "VALE3"] == [
+        {"t": "VALE3", "marco": "stop", "motivo": "dado_corrompido", "preco_gatilho": 28.0}]
+    assert [d.ticker for d in _exec(ctx)] == ["PETR4"]
+    assert vale["marcoNaoValidado"]["stop"]["estado"] == "pendente"
+
+
+# ---------------------------------------------------- piso de armação (motor real)
+def _piso_inicial(ref=None, **kw):
+    return _conn([_rent3(ref=ref, **kw)])
+
+
+def test_piso_t1_sem_referencia_tres_ticks():
+    c = _piso_inicial(ref=None)
+    assert ee.ler_marcadores(c, date(2026, 12, 11)) == {}
+    ctx = _tick(c, 27.89, 10, 12)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["lado_errado"] and _exec(ctx) == []
+    assert [b["motivo"] for b in ctx.bloqueios] == ["lado_errado_ao_salvar"]
+    assert _marcador(c)["RENT3"] == {"asOf": "2026-12-11T10:12:00-03:00",
+                                     "tick": "2026-12-11T10:12:30-03:00"}
+    ctx = _tick(c, 28.10, 10, 40)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["limpar_rearme"]
+    assert "marcoNaoValidado" not in _kvpos(c)[0]
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(11, 10, 40) and ctx.pisos["RENT3"] == "2026-12-11T10:12:00-03:00"
+    assert [(d.acao, d.regra_id, d.motivo) for d in ctx.decisoes] == [
+        (Acao.NADA, "R3-PREGAO-CONTINUO", "gatilho_nao_atingido")]
+    qd = quote(28.10, dt(11, 10, 40), open=27.6, low=27.5, high=28.2)
+    puro = _puro(ctx, qd, dt(11, 10, 40, 30), dt(10, 18, 0))
+    assert (puro[0].acao, puro[0].motivo, puro[0].execucao.preco_execucao) == (
+        Acao.EXECUTAR, "gap_da_abertura_executado_a_mercado", 27.6)     # venda retroativa evitada
+    ctx = _tick(c, 27.95, 11, 0)
+    (d,) = _exec(ctx)
+    assert (d.regra_id, d.motivo, d.execucao.preco_execucao, d.execucao.hora_gatilho,
+            d.execucao.atrasada) == ("R3-PREGAO-CONTINUO", "gatilho_atingido", 27.95,
+                                     dt(11, 11, 0), False)
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(11, 10, 12) and o.id.endswith(":stop:" + VESP)
+    assert _kvpos(c)[0]["stopCriadaEm"] == VESP
+    puro = _puro(ctx, quote(27.95, dt(11, 11, 0), open=27.6, low=27.5, high=28.2),
+                 dt(11, 11, 0, 30), dt(10, 18, 0))
+    assert puro[0].motivo == "gap_da_abertura_executado_a_mercado" and puro[0].execucao.preco_execucao == 27.6
+
+
+@pytest.mark.parametrize("ref", [27.5, None], ids=["rb_ref_lado_errado", "rc_sem_referencia"])
+def test_piso_rearme_no_primeiro_tick(ref):
+    c = _piso_inicial(ref=ref)
+    ctx = _tick(c, 28.10, 10, 12)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["limpar_rearme"]
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(11, 10, 12)
+    assert [d.acao for d in ctx.decisoes] == [Acao.NADA]
+    puro = _puro(ctx, quote(28.10, dt(11, 10, 12), open=27.6, low=27.5, high=28.2),
+                 dt(11, 10, 12, 30), dt(10, 18, 0))
+    assert (puro[0].regra_id, puro[0].execucao.preco_execucao) == ("R2-GAP-ABERTURA", 27.6)
+
+
+def test_legitimo_com_volta_no_primeiro_tick_vende_na_abertura():
+    c = _piso_inicial(ref=28.4)
+    ctx = _tick(c, 28.10, 10, 12)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["limpar_legitimo"]
+    assert ctx.pisos["RENT3"] is None
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(10, 18, 0)
+    (d,) = _exec(ctx)
+    assert (d.regra_id, d.motivo, d.execucao.preco_execucao) == (
+        "R2-GAP-ABERTURA", "gatilho_cruzado_na_abertura", 27.6)
+    assert "marcoNaoValidado" not in _kvpos(c)[0]
+
+
+@pytest.mark.parametrize("variante", ["cotacao_velha", "sem_ticker"])
+def test_legitimo_com_volta_com_laco_ja_rodando_vende_no_gap(variante):
+    c = _piso_inicial(ref=28.4)
+    q0 = {"RENT3": quote(28.4, dt(10, 17, 0))} if variante == "cotacao_velha" else {}
+    _tick(c, 0, 10, 5, quotes=q0)                       # avaliou RENT3 sem cotação válida
+    assert _marcador(c) == {}
+    ctx = _tick(c, 28.10, 10, 12)
+    assert ctx.pisos["RENT3"] is None
+    (d,) = _exec(ctx)
+    assert (d.regra_id, d.motivo, d.execucao.preco_execucao, d.execucao.hora_gatilho) == (
+        "R2-GAP-ABERTURA", "gatilho_cruzado_na_abertura", 27.6, dt(11, 10, 0))
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(10, 18, 0)
+
+
+def test_legitimo_com_volta_ticker_nao_observado_nao_vende_no_gap():
+    c = _piso_inicial(ref=28.4)
+    ee.registrar_tick(dt(11, 10, 5, 30), CAL)           # só registrar_tick: conta inelegível
+    ctx = _tick(c, 28.10, 10, 12)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["limpar_legitimo"]
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(11, 10, 5, 30)
+    assert [(d.acao, d.motivo) for d in ctx.decisoes] == [(Acao.NADA, "gatilho_nao_atingido")]
+    puro = _puro(ctx, quote(28.10, dt(11, 10, 12), open=27.6, low=27.5, high=28.2),
+                 dt(11, 10, 12, 30), dt(10, 18, 0))
+    assert (puro[0].regra_id, puro[0].execucao.preco_execucao) == ("R2-GAP-ABERTURA", 27.6)
+
+
+class _EspiaoStore:
+    def __init__(self, monkeypatch):
+        self.chamadas = []
+        monkeypatch.setattr(store, "atualizar_marca_nao_validado",
+                            lambda *a, **k: self.chamadas.append((a, k)) or True)
+
+
+@pytest.mark.parametrize("ref,estado,esperado,bloq", [
+    (27.5, "pendente", "limpar_rearme", "nao_validado_aguardando"),
+    (28.4, "pendente", "limpar_legitimo", "nao_validado_aguardando"),
+    (27.5, "lado_errado", "limpar_rearme", "lado_errado_ao_salvar")])
+def test_fora_do_laco_nao_limpa_nem_nasce(monkeypatch, ref, estado, esperado, bloq):
+    c = _piso_inicial(ref=ref, estado=estado)
+    antes = json.dumps(_kvpos(c), sort_keys=True)
+    esp = _EspiaoStore(monkeypatch)
+    ctx = _tick(c, 28.10, 10, 12, tick_em=None)
+    assert [r["resultado"] for r in ctx.revalidacoes] == [esperado]
+    assert esp.chamadas == [] and json.dumps(_kvpos(c), sort_keys=True) == antes
+    assert ctx.ordens == {} and [b["motivo"] for b in ctx.bloqueios] == [bloq]
+    assert db.kv_get(c, ee.CHAVE_PISO, None, user_id=None) is None
+    assert ee._ESTADO_TICK["observados"] == {} and ee._ESTADO_TICK["espelho"] == {}
+
+
+def test_fora_do_laco_sem_marca_vende_pela_r3_e_marca_so_piora():
+    p = _rent3()
+    del p["marcoNaoValidado"]
+    c = _conn([p])
+    ctx = _tick(c, 27.89, 10, 12, tick_em=None)
+    assert ctx.pisos["RENT3"] == dt(11, 10, 12, 30).isoformat()
+    (d,) = _exec(ctx)
+    assert (d.regra_id, d.motivo, d.execucao.preco_execucao) == (
+        "R3-PREGAO-CONTINUO", "gatilho_atingido", 27.89)
+    c = _conn([_rent3(ref=27.5)])
+    ctx = _tick(c, 27.89, 10, 12, tick_em=None)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["lado_errado"]
+    assert _kvpos(c)[0]["marcoNaoValidado"]["stop"]["estado"] == "lado_errado"
+
+
+@pytest.mark.parametrize("estado", ["pendente", "lado_errado"])
+@pytest.mark.parametrize("ref", [28.4, 27.5])
+@pytest.mark.parametrize("preco", [27.89, 28.10])
+def test_fora_do_continuo_marca_nao_muda(monkeypatch, estado, ref, preco):
+    c = _piso_inicial(ref=ref, estado=estado)
+    antes = json.dumps(_kvpos(c), sort_keys=True)
+    esp = _EspiaoStore(monkeypatch)
+    quotes = {"RENT3": quote(preco, dt(11, 17, 54), open=27.6, low=27.5, high=28.2)}
+    ctx = _tick(c, 0, 17, 58, s=0, quotes=quotes)
+    assert [r["resultado"] for r in ctx.revalidacoes] == ["fora_do_continuo"]
+    assert esp.chamadas == [] and json.dumps(_kvpos(c), sort_keys=True) == antes
+    assert ctx.ordens == {}
+    assert [b["motivo"] for b in ctx.bloqueios] == [
+        "nao_validado_aguardando" if estado == "pendente" else "lado_errado_ao_salvar"]
+    assert db.kv_get(c, ee.CHAVE_PISO, None, user_id=None) is None
+
+
+def test_sombra_r_f_ate_10_40():
+    c = _piso_inicial(ref=None)
+    antes = json.dumps(_kvpos(c), sort_keys=True)
+    _tick(c, 27.89, 10, 12, persistir=False)
+    ctx = _tick(c, 28.10, 10, 40, persistir=False)
+    assert json.dumps(_kvpos(c), sort_keys=True) == antes
+    (o, _, _), = ctx.ordens.values()
+    assert o.criada_em == dt(11, 10, 40)
+    assert _marcador(c)["RENT3"] == {"asOf": "2026-12-11T10:12:00-03:00",
+                                     "tick": "2026-12-11T10:12:30-03:00"}
