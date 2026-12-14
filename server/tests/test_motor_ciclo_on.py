@@ -768,3 +768,35 @@ def test_observacao_contraste_tick_so_registrado_vira_piso_do_primeiro_tick(monk
     assert r2["executed"] == 1
     row = c.execute("SELECT regra_id, preco_execucao, motivo_hora_gatilho FROM execucoes").fetchone()
     assert row[0] == "R3-PREGAO-CONTINUO" and row[1] == 27.89
+
+
+# ---------------------------------------------------------------------------
+# WR-01 (53-REVIEW): falha total de ciclo_a1 em `on` não pode ser muda
+# ---------------------------------------------------------------------------
+def test_on_ciclo_a1_levanta_avisa_apos_limite_e_nunca_vende_pelo_legado(monkeypatch):
+    c = conn_real([pos_real()])
+    proibir_venda_legada(monkeypatch)
+
+    def boom(*a, **k):
+        raise RuntimeError("banco corrompido no kv_get")
+    monkeypatch.setattr(executor_estado, "decidir_escopo", boom)
+    g = getter_real(T13, PETR4=COT_STOP)
+    for _ in range(executor._LIMITE_FALHAS):
+        r = ciclo(monkeypatch, c, "on", T13, g)
+        assert r["executed"] == 0
+        assert not [e for e in r["events"] if e.get("naoExecutado")]
+    r = ciclo(monkeypatch, c, "on", T13, g)       # 4ª falha seguida: passou do limite
+    ne = [e["naoExecutado"] for e in r["events"] if e.get("naoExecutado")]
+    assert r["executed"] == 0 and n_execucoes(c) == 0
+    assert {x["motivo"] for x in ne} == {"falha_interna"} and {x["t"] for x in ne} == {"PETR4"}
+    assert kv(c, "positions")[0]["t"] == "PETR4"   # nada vendido (A1 legado segue desligado)
+
+
+def test_falha_total_ciclo_sinalizar_avisa_sem_nao_executado():
+    c = _conn()
+    pos = [{"t": "PETR4", "qty": 100, "avg": 40.0, "stop": 37.5, "alvo": 60.0}]
+    par = {**PAR_EXEC, "mode": "sinalizar"}
+    for _ in range(executor._LIMITE_FALHAS):
+        assert executor.falha_total_ciclo(c, "u1", pos, par, {}) == []
+    evs = executor.falha_total_ciclo(c, "u1", pos, par, {})
+    assert evs and all("naoExecutado" not in e for e in evs)

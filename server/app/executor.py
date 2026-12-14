@@ -263,6 +263,36 @@ def contar_falha_interna(escopo) -> int:
     return _FALHAS_INTERNAS[k]
 
 
+def falha_total_ciclo(conn, escopo, posicoes_efetivas, par, quotes_data) -> list:
+    """WR-01: `ciclo_a1` inteiro levantou em `on` (ex.: `decidir_escopo`). Conta a falha e,
+    passado o limite, devolve os avisos de "falha interna repetida" (deduplicados por dia via
+    `_aviso_diario`, com `naoExecutado` só em mode executar) para cada marco armado. Não
+    vende nada: o legado de A1 segue desligado em `on` (D-03, escritor único)."""
+    from . import agent  # import local: agent importa executor
+    n = contar_falha_interna(escopo)
+    obslog.log("agent", "motor ciclo_a1 falhou", level="error", escopo=_chave_escopo(escopo)[:8],
+               ticks=n)
+    if n <= _LIMITE_FALHAS:
+        return []
+    mode_exec = (par or {}).get("mode") == "executar"
+    events: list = []
+    for p in (posicoes_efetivas or []):
+        if not isinstance(p, dict) or not isinstance(p.get("t"), str):
+            continue
+        t = p["t"]
+        preco = _preco_getter(quotes_data or {}, t)
+        for marco in ("stop", "alvo"):
+            if not _num_ok(p.get(marco)) or p.get(marco) <= 0:
+                continue
+            for ev in agent._aviso_diario(conn, escopo, "avisoFalhaInterna", f"{marco}:{t}", t,
+                                          _texto_falha_interna(t, marco)):
+                if mode_exec:  # D-11
+                    ev["naoExecutado"] = agent._marco_nao_executado(
+                        marco, "falha_interna", t, preco, None, None)
+                events.append(ev)
+    return events
+
+
 def _num_ok(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v \
         and abs(v) != float("inf")

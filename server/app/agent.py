@@ -1903,10 +1903,12 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
     # A2-A5, que seguem pelo legado (D-04). Chamado também com `_a1_tickers` vazio: o motor
     # observa os tickers sem cotação (leitura (A) da D-13).
     if _modo == "on":
+        _a1_pos_aviso = []
         try:
             from . import executor  # import local: executor importa agent só dentro de funções
             _pos_kv = store.get(conn, "positions", user_id=scope) or []
             _a1_pos = [_pos_efetiva(p)[0] for p in _pos_kv if p.get("t") in _a1_tickers]
+            _a1_pos_aviso = _a1_pos
             _par_a1 = par
             if somente_protecao and par["alvoDinamico"]:
                 # tick H-01 é cache-only (D-08), sem ATR: não decide estender alvo; o alvo dessas
@@ -1923,8 +1925,13 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
         except Exception as e:  # noqa: BLE001 — falha do motor não derruba A2-A5 nem cai no legado
             obslog.log("agent", "motor ciclo_a1 falhou", level="error",
                        escopo=str(scope)[:8], erro=repr(e))
-            from . import executor
-            executor.contar_falha_interna(scope)
+            try:  # WR-01: a falha total não pode ser muda (princípio 9); nunca religa o A1 legado
+                from . import executor
+                events.extend(executor.falha_total_ciclo(
+                    conn, scope, _a1_pos_aviso, par, quotes_data))
+            except Exception as e2:  # noqa: BLE001
+                obslog.log("agent", "aviso de falha do motor falhou", level="error",
+                           escopo=str(scope)[:8], erro=repr(e2))
     elif _modo == "sombra":
         try:
             from . import executor
