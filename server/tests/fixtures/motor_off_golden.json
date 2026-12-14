@@ -1,0 +1,887 @@
+{
+  "01_stop_rompido_frescor_ok": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "asOf": "2026-10-14T13:58:00-03:00",
+            "fonte": "brapi",
+            "idadeCotacaoS": 120,
+            "kind": "buy",
+            "pnl": -250.0,
+            "preco": 37.5,
+            "t": "PETR4",
+            "tag": "stop",
+            "text": "Proteção simulada: PETR4 vendido (stop atingido) a R$ 37,50. Resultado realizado: R$ -250,00."
+          },
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "opsToday": 1,
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "asOf": "2026-10-14T13:58:00-03:00",
+          "fonte": "brapi",
+          "idadeCotacaoS": 120,
+          "kind": "buy",
+          "pnl": -250.0,
+          "preco": 37.5,
+          "t": "PETR4",
+          "tag": "stop",
+          "text": "Proteção simulada: PETR4 vendido (stop atingido) a R$ 37,50. Resultado realizado: R$ -250,00."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+        }
+      ],
+      "cash": 103750.0,
+      "history": [
+        {
+          "motivo": "stop",
+          "origem": "automatico",
+          "pnl": -250.0,
+          "price": 37.5,
+          "qty": 100,
+          "status": "executada",
+          "t": "PETR4",
+          "type": "VENDA"
+        }
+      ],
+      "positions": []
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "asOf": "2026-10-14T13:58:00-03:00",
+          "fonte": "brapi",
+          "idadeCotacaoS": 120,
+          "kind": "buy",
+          "pnl": -250.0,
+          "preco": 37.5,
+          "t": "PETR4",
+          "tag": "stop",
+          "text": "Proteção simulada: PETR4 vendido (stop atingido) a R$ 37,50. Resultado realizado: R$ -250,00."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+        }
+      ],
+      "executed": 1,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "02_alvo_atingido": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "info",
+            "marcoMotor": {
+              "motivo": "gestao_breakeven",
+              "stop": 40.0,
+              "ticker": "PETR4",
+              "tipo": "breakeven"
+            },
+            "text": "Gestão: stop de PETR4 subiu para o preço de entrada (R$ 40,00) — a posição andou 1R a favor."
+          },
+          {
+            "asOf": "2026-10-14T13:58:00-03:00",
+            "fonte": "brapi",
+            "idadeCotacaoS": 120,
+            "kind": "buy",
+            "pnl": 600.0,
+            "preco": 46.0,
+            "t": "PETR4",
+            "tag": "alvo",
+            "text": "Proteção simulada: PETR4 vendido (alvo atingido) a R$ 46,00. Resultado realizado: R$ +600,00."
+          },
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "opsToday": 1,
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "kind": "info",
+          "marcoMotor": {
+            "motivo": "gestao_breakeven",
+            "stop": 40.0,
+            "ticker": "PETR4",
+            "tipo": "breakeven"
+          },
+          "text": "Gestão: stop de PETR4 subiu para o preço de entrada (R$ 40,00) — a posição andou 1R a favor."
+        },
+        {
+          "asOf": "2026-10-14T13:58:00-03:00",
+          "fonte": "brapi",
+          "idadeCotacaoS": 120,
+          "kind": "buy",
+          "pnl": 600.0,
+          "preco": 46.0,
+          "t": "PETR4",
+          "tag": "alvo",
+          "text": "Proteção simulada: PETR4 vendido (alvo atingido) a R$ 46,00. Resultado realizado: R$ +600,00."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+        }
+      ],
+      "cash": 104600.0,
+      "history": [
+        {
+          "motivo": "alvo",
+          "origem": "automatico",
+          "pnl": 600.0,
+          "price": 46.0,
+          "qty": 100,
+          "status": "executada",
+          "t": "PETR4",
+          "type": "VENDA"
+        }
+      ],
+      "positions": []
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "kind": "info",
+          "marcoMotor": {
+            "motivo": "gestao_breakeven",
+            "stop": 40.0,
+            "ticker": "PETR4",
+            "tipo": "breakeven"
+          },
+          "text": "Gestão: stop de PETR4 subiu para o preço de entrada (R$ 40,00) — a posição andou 1R a favor."
+        },
+        {
+          "asOf": "2026-10-14T13:58:00-03:00",
+          "fonte": "brapi",
+          "idadeCotacaoS": 120,
+          "kind": "buy",
+          "pnl": 600.0,
+          "preco": 46.0,
+          "t": "PETR4",
+          "tag": "alvo",
+          "text": "Proteção simulada: PETR4 vendido (alvo atingido) a R$ 46,00. Resultado realizado: R$ +600,00."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+        }
+      ],
+      "executed": 1,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "03_cotacao_atrasada_marco_tocado": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "warn",
+            "naoExecutado": {
+              "fonte": "brapi",
+              "limite": null,
+              "motivo": "cotacao_atrasada",
+              "preco": 37.5,
+              "t": "PETR4",
+              "tipo": "stop"
+            },
+            "t": "PETR4",
+            "text": "PETR4 com stop atingido (cotação R$ 37,50), mas a cotação (brapi) é de 13/10 17:07, anterior ao pregão de hoje. Nenhuma venda simulada foi feita: o stop segue armado e o ciclo tenta de novo com cotação do pregão atual. Este aviso aparece uma vez por dia."
+          },
+          {
+            "kind": "warn",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões) · cotação fora do pregão atual/atrasada: PETR4 (a cotação (brapi) é de 13/10 17:07, anterior ao pregão de hoje) — stop/alvo dessas posições não executam até chegar cotação nova; tento de novo no próximo ciclo"
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "kind": "warn",
+          "naoExecutado": {
+            "fonte": "brapi",
+            "limite": null,
+            "motivo": "cotacao_atrasada",
+            "preco": 37.5,
+            "t": "PETR4",
+            "tipo": "stop"
+          },
+          "t": "PETR4",
+          "text": "PETR4 com stop atingido (cotação R$ 37,50), mas a cotação (brapi) é de 13/10 17:07, anterior ao pregão de hoje. Nenhuma venda simulada foi feita: o stop segue armado e o ciclo tenta de novo com cotação do pregão atual. Este aviso aparece uma vez por dia."
+        },
+        {
+          "kind": "warn",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões) · cotação fora do pregão atual/atrasada: PETR4 (a cotação (brapi) é de 13/10 17:07, anterior ao pregão de hoje) — stop/alvo dessas posições não executam até chegar cotação nova; tento de novo no próximo ciclo"
+        }
+      ],
+      "cash": 100000.0,
+      "history": [],
+      "positions": [
+        {
+          "alvo": 45.0,
+          "avg": 40.0,
+          "qty": 100,
+          "stop": 38.0,
+          "stopInicial": 38.0,
+          "t": "PETR4"
+        }
+      ]
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [
+        "PETR4"
+      ],
+      "events": [
+        {
+          "kind": "warn",
+          "naoExecutado": {
+            "fonte": "brapi",
+            "limite": null,
+            "motivo": "cotacao_atrasada",
+            "preco": 37.5,
+            "t": "PETR4",
+            "tipo": "stop"
+          },
+          "t": "PETR4",
+          "text": "PETR4 com stop atingido (cotação R$ 37,50), mas a cotação (brapi) é de 13/10 17:07, anterior ao pregão de hoje. Nenhuma venda simulada foi feita: o stop segue armado e o ciclo tenta de novo com cotação do pregão atual. Este aviso aparece uma vez por dia."
+        },
+        {
+          "kind": "warn",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões) · cotação fora do pregão atual/atrasada: PETR4 (a cotação (brapi) é de 13/10 17:07, anterior ao pregão de hoje) — stop/alvo dessas posições não executam até chegar cotação nova; tento de novo no próximo ciclo"
+        }
+      ],
+      "executed": 0,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [
+        "PETR4"
+      ],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "04_lastro_travado": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "warn",
+            "naoExecutado": {
+              "fonte": "brapi",
+              "limite": null,
+              "motivo": "lastro",
+              "preco": 37.5,
+              "t": "PETR4",
+              "tipo": "stop"
+            },
+            "t": "PETR4",
+            "text": "PETR4 com stop atingido (R$ 37,50): nenhuma venda foi feita porque 100 ação(ões) estão travadas como lastro de uma CALL coberta aberta — recompre a call para liberar. Nada foi debitado do teto diário de operações. Este aviso aparece uma vez por dia."
+          },
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "kind": "warn",
+          "naoExecutado": {
+            "fonte": "brapi",
+            "limite": null,
+            "motivo": "lastro",
+            "preco": 37.5,
+            "t": "PETR4",
+            "tipo": "stop"
+          },
+          "t": "PETR4",
+          "text": "PETR4 com stop atingido (R$ 37,50): nenhuma venda foi feita porque 100 ação(ões) estão travadas como lastro de uma CALL coberta aberta — recompre a call para liberar. Nada foi debitado do teto diário de operações. Este aviso aparece uma vez por dia."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "cash": 100000.0,
+      "history": [],
+      "positions": [
+        {
+          "alvo": 45.0,
+          "avg": 40.0,
+          "qty": 100,
+          "qtyTravada": 100,
+          "stop": 38.0,
+          "stopInicial": 38.0,
+          "t": "PETR4"
+        }
+      ]
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "kind": "warn",
+          "naoExecutado": {
+            "fonte": "brapi",
+            "limite": null,
+            "motivo": "lastro",
+            "preco": 37.5,
+            "t": "PETR4",
+            "tipo": "stop"
+          },
+          "t": "PETR4",
+          "text": "PETR4 com stop atingido (R$ 37,50): nenhuma venda foi feita porque 100 ação(ões) estão travadas como lastro de uma CALL coberta aberta — recompre a call para liberar. Nada foi debitado do teto diário de operações. Este aviso aparece uma vez por dia."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "executed": 0,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "05_teto_diario_esgotado": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "warn",
+            "naoExecutado": {
+              "fonte": "brapi",
+              "limite": 1,
+              "motivo": "teto_diario",
+              "preco": 37.5,
+              "t": "PETR4",
+              "tipo": "stop"
+            },
+            "text": "Teto diário de operações atingido (1). PETR4 com stop atingido ficou registrado, sem execução."
+          },
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+          }
+        ],
+        "maxOpsDia": 1,
+        "mode": "executar",
+        "opsToday": 1,
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "kind": "warn",
+          "naoExecutado": {
+            "fonte": "brapi",
+            "limite": 1,
+            "motivo": "teto_diario",
+            "preco": 37.5,
+            "t": "PETR4",
+            "tipo": "stop"
+          },
+          "text": "Teto diário de operações atingido (1). PETR4 com stop atingido ficou registrado, sem execução."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "cash": 100000.0,
+      "history": [],
+      "positions": [
+        {
+          "alvo": 45.0,
+          "avg": 40.0,
+          "qty": 100,
+          "stop": 38.0,
+          "stopInicial": 38.0,
+          "t": "PETR4"
+        }
+      ]
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "kind": "warn",
+          "naoExecutado": {
+            "fonte": "brapi",
+            "limite": 1,
+            "motivo": "teto_diario",
+            "preco": 37.5,
+            "t": "PETR4",
+            "tipo": "stop"
+          },
+          "text": "Teto diário de operações atingido (1). PETR4 com stop atingido ficou registrado, sem execução."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "executed": 0,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "06_mode_sinalizar": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "warn",
+            "text": "Sinal do agente: PETR4 com stop atingido (R$ 37,50). Modo 'apenas sinalizar' — nenhuma operação feita."
+          },
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "sinalizar",
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "kind": "warn",
+          "text": "Sinal do agente: PETR4 com stop atingido (R$ 37,50). Modo 'apenas sinalizar' — nenhuma operação feita."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "cash": 100000.0,
+      "history": [],
+      "positions": [
+        {
+          "alvo": 45.0,
+          "avg": 40.0,
+          "qty": 100,
+          "stop": 38.0,
+          "stopInicial": 38.0,
+          "t": "PETR4"
+        }
+      ]
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "kind": "warn",
+          "text": "Sinal do agente: PETR4 com stop atingido (R$ 37,50). Modo 'apenas sinalizar' — nenhuma operação feita."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "executed": 0,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "07_mercado_fechado": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "warn",
+            "t": "PETR4",
+            "text": "Mercado fechado: stop de PETR4 atingido na última cotação. Nada foi executado; a avaliação é refeita na abertura do próximo pregão, ao preço daquele momento (gap possível)."
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "kind": "warn",
+          "t": "PETR4",
+          "text": "Mercado fechado: stop de PETR4 atingido na última cotação. Nada foi executado; a avaliação é refeita na abertura do próximo pregão, ao preço daquele momento (gap possível)."
+        }
+      ],
+      "cash": 100000.0,
+      "history": [],
+      "positions": [
+        {
+          "alvo": 45.0,
+          "avg": 40.0,
+          "qty": 100,
+          "stop": 38.0,
+          "t": "PETR4"
+        }
+      ]
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "kind": "warn",
+          "t": "PETR4",
+          "text": "Mercado fechado: stop de PETR4 atingido na última cotação. Nada foi executado; a avaliação é refeita na abertura do próximo pregão, ao preço daquele momento (gap possível)."
+        }
+      ],
+      "executed": 0,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "mercadoFechado": true,
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "08_nada_cruzado": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões). Nenhum stop/alvo atingido."
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões). Nenhum stop/alvo atingido."
+        }
+      ],
+      "cash": 100000.0,
+      "history": [],
+      "positions": [
+        {
+          "alvo": 45.0,
+          "avg": 40.0,
+          "qty": 100,
+          "stop": 38.0,
+          "stopInicial": 38.0,
+          "t": "PETR4"
+        }
+      ]
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões). Nenhum stop/alvo atingido."
+        }
+      ],
+      "executed": 0,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "09_trailing_sobe_stop": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "info",
+            "marcoMotor": {
+              "motivo": "5% abaixo do preço",
+              "stop": 11.4,
+              "ticker": "DDDD3",
+              "tipo": "stop_subiu"
+            },
+            "text": "Trailing: stop de DDDD3 ajustado para R$ 11,40 (5% abaixo do preço)."
+          },
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "rules": {
+          "trailing": true
+        },
+        "serverEnabled": true,
+        "trailingPct": 5
+      },
+      "agentLog": [
+        {
+          "kind": "info",
+          "marcoMotor": {
+            "motivo": "5% abaixo do preço",
+            "stop": 11.4,
+            "ticker": "DDDD3",
+            "tipo": "stop_subiu"
+          },
+          "text": "Trailing: stop de DDDD3 ajustado para R$ 11,40 (5% abaixo do preço)."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "cash": 100000.0,
+      "history": [],
+      "positions": [
+        {
+          "alvo": null,
+          "avg": 10.0,
+          "qty": 100,
+          "stop": 11.4,
+          "stopInicial": 9.0,
+          "t": "DDDD3"
+        }
+      ]
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "kind": "info",
+          "marcoMotor": {
+            "motivo": "5% abaixo do preço",
+            "stop": 11.4,
+            "ticker": "DDDD3",
+            "tipo": "stop_subiu"
+          },
+          "text": "Trailing: stop de DDDD3 ajustado para R$ 11,40 (5% abaixo do preço)."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "executed": 0,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "10_getter_sem_frescor": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "fonte": "brapi",
+            "kind": "buy",
+            "pnl": -250.0,
+            "preco": 37.5,
+            "t": "PETR4",
+            "tag": "stop",
+            "text": "Proteção simulada: PETR4 vendido (stop atingido) a R$ 37,50. Resultado realizado: R$ -250,00."
+          },
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "opsToday": 1,
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "fonte": "brapi",
+          "kind": "buy",
+          "pnl": -250.0,
+          "preco": 37.5,
+          "t": "PETR4",
+          "tag": "stop",
+          "text": "Proteção simulada: PETR4 vendido (stop atingido) a R$ 37,50. Resultado realizado: R$ -250,00."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+        }
+      ],
+      "cash": 103750.0,
+      "history": [
+        {
+          "motivo": "stop",
+          "origem": "automatico",
+          "pnl": -250.0,
+          "price": 37.5,
+          "qty": 100,
+          "status": "executada",
+          "t": "PETR4",
+          "type": "VENDA"
+        }
+      ],
+      "positions": []
+    },
+    "retorno": {
+      "appMode": "operador",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "fonte": "brapi",
+          "kind": "buy",
+          "pnl": -250.0,
+          "preco": 37.5,
+          "t": "PETR4",
+          "tag": "stop",
+          "text": "Proteção simulada: PETR4 vendido (stop atingido) a R$ 37,50. Resultado realizado: R$ -250,00."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 1 execução(ões)"
+        }
+      ],
+      "executed": 1,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  },
+  "11_modo_estudo": {
+    "kv": {
+      "agent": {
+        "autonomous": true,
+        "events": [
+          {
+            "kind": "warn",
+            "text": "Sinal do agente: PETR4 com stop atingido (R$ 37,50). Modo 'apenas sinalizar' — nenhuma operação feita."
+          },
+          {
+            "kind": "info",
+            "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+          }
+        ],
+        "maxOpsDia": 5,
+        "mode": "executar",
+        "serverEnabled": true
+      },
+      "agentLog": [
+        {
+          "kind": "warn",
+          "text": "Sinal do agente: PETR4 com stop atingido (R$ 37,50). Modo 'apenas sinalizar' — nenhuma operação feita."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "cash": 100000.0,
+      "history": [],
+      "positions": [
+        {
+          "alvo": 45.0,
+          "avg": 40.0,
+          "qty": 100,
+          "stop": 38.0,
+          "stopInicial": 38.0,
+          "t": "PETR4"
+        }
+      ]
+    },
+    "retorno": {
+      "appMode": "estudo",
+      "cotacaoAtrasada": [],
+      "events": [
+        {
+          "kind": "warn",
+          "text": "Sinal do agente: PETR4 com stop atingido (R$ 37,50). Modo 'apenas sinalizar' — nenhuma operação feita."
+        },
+        {
+          "kind": "info",
+          "text": "Ciclo (agendado) em <dur>s · 1 posição(ões) · 0 execução(ões)"
+        }
+      ],
+      "executed": 0,
+      "fontes": {
+        "brapi": 1
+      },
+      "marcosBarrados": [],
+      "motivosSemCotacao": {},
+      "posicoes": 1,
+      "semCotacao": []
+    }
+  }
+}
