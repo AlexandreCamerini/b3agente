@@ -726,3 +726,67 @@ async def get_quotes_exclusive(tickers: list, source: Optional[str] = None) -> d
     return {t: ({**q, "frescor": frescor.avaliar(q.get("asOf"), agora)}
                 if isinstance(q, dict) else q)
             for t, q in got.items()}
+
+
+# ---------------------------------------------------------------------------
+# Fase 53 (D-07/D-13): leitura de cotação SÓ de cache — nunca rede, nunca orçamento
+# ---------------------------------------------------------------------------
+# O frescor é julgado pelo `asOf` na R1 do motor, não pela idade do fetch: por
+# isso o TTL de leitura é folgado (7 dias) — o veredito vem do carimbo da fonte.
+_PEEK_TTL_S = 7 * 86400
+
+
+def _as_of_num(q):
+    v = q.get("asOf") if isinstance(q, dict) else None
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def peek_quote(ticker: str) -> Optional[dict]:
+    """Cotação dos caches de processo (brapi e Yahoo), SEM rede e SEM orçamento.
+
+    Revisão 2: escolhe o de `asOf` MAIS RECENTE — quem tem asOf numérico ganha
+    de quem não tem; empate ou nenhum asOf = brapi (fonte master, ADR-008).
+    Um cache brapi de 2 h não esconde um Yahoo de 1 min. Devolve CÓPIA com
+    `source` e `frescor` (o cache nunca é mutado). Sem nada em cache: None."""
+    from .tickers import normalize_ticker
+    t = normalize_ticker(ticker)
+    b = brapi.quote_cached(t, _PEEK_TTL_S)
+    ent = yahoo._quote_cache.get(yahoo.yahoo_symbol(t))
+    y = ent[1] if ent and isinstance(ent[1], dict) and ent[1].get("price") is not None else None
+    b = b if isinstance(b, dict) else None
+    if b is None and y is None:
+        return None
+    escolhido, fonte = (b, "brapi") if b is not None else (y, "yahoo")
+    if b is not None and y is not None:
+        ab, ay = _as_of_num(b), _as_of_num(y)
+        if ay is not None and (ab is None or ay > ab):
+            escolhido, fonte = y, "yahoo"
+    return {**escolhido, "source": fonte,
+            "frescor": frescor.avaliar(escolhido.get("asOf"), frescor.agora_brt())}
+
+
+def peek_referencia(ticker: str) -> Optional[dict]:
+    """Último preço conhecido sem rede (D-13): cache de cotação de QUALQUER
+    idade; senão o fechamento da última vela diária do `candle_cache`; senão
+    None. `{preco, fonte, em}` — `em` é ISO BRT do asOf (ou data da vela)."""
+    def _pos(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        v = float(v)
+        return v if v == v and v not in (float("inf"),) and v > 0 else None
+
+    q = peek_quote(ticker)
+    if q is not None:
+        p = _pos(q.get("price"))
+        if p is not None:
+            return {"preco": p, "fonte": q.get("source"),
+                    "em": (q.get("frescor") or {}).get("asOf")}
+    from . import candle_cache
+    from .tickers import normalize_ticker
+    velas = candle_cache.peek(normalize_ticker(ticker), "1d")
+    if velas:
+        ult = velas[-1]
+        p = _pos(ult.get("close"))
+        if p is not None:
+            return {"preco": p, "fonte": "candle_cache:1d", "em": ult.get("date")}
+    return None
