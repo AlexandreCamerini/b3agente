@@ -4,9 +4,10 @@ ficarem testaveis (o pytest cria a sua propria conexao em arquivo temporario).
 import re
 import math
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 
-from . import db, defaults, setups
+from . import db, defaults, frescor, setups
 from .catalog import CATALOG, CATALOG_TICKERS, is_catalog_ticker
 
 SECTIONS = ["config", "skill", "skillOperador", "llmPrompts", "watchlist", "cash", "positions", "history", "agent", "analyses", "profile", "custom", "optionPositions", "pendingOrders"]
@@ -645,9 +646,104 @@ def _reancorar_stop_inicial(p: dict) -> None:
         p.pop("stopInicial", None)
 
 
+# ---------------------------------------------------------------------------
+# Fase 53 (53-04): vigência dos marcos, nonce de posição e marca "não validado".
+#
+# EXCEÇÃO AO GUARDRAIL DE PARIDADE deviceStore <-> serverStore (CLAUDE.md),
+# aprovada pelo Alex em 2026-12-12 (Gate 53-13 item 10 = (a); confirmada em
+# 2026-12-13): `posicaoId`, `stopCriadaEm`, `alvoCriadaEm`, `marcoNaoValidado`
+# (salvoEm/precoRefSalvar/fonteRef/refEm) e `regra_id`/`execucao_id` no
+# histórico são CAMPOS DE MOTOR DO SERVIDOR. O deviceStore não os produz porque
+# não executa A1 em conta logada (H-07/D-06) e só os ADOTA
+# (persistence.js `_adotarCarteiraDoServidor`); posição criada no aparelho
+# deslogado nasce sem eles (id da Ordem cai em 'legado' + 'sem-carimbo', R3).
+# Guardião estático: web/tests/test_motor_campos_servidor.mjs.
+# ---------------------------------------------------------------------------
+def _agora_iso() -> str:
+    """Relógio ÚNICO do carimbo (frescor.agora_brt, patchável pelos testes).
+    NUNCA `now_str`/`datetime.now`: o replay precisa controlar o instante."""
+    return frescor.agora_brt().isoformat()
+
+
+def _carimbar_e_marcar(p: dict, marco: str, has_marco: bool, mudou: bool, novo,
+                       manual: bool, nao_validado) -> None:
+    """D-05 + D-13 sobre UM marco ('stop'|'alvo') da posição `p` (em memória;
+    o kv_set é do chamador). Regras:
+    - marco removido (None): sai com carimbo e marca (sem marco não há venda
+      a proteger);
+    - valor MUDOU: regrava `<marco>CriadaEm`; com `nao_validado[marco]` grava
+      marca pendente (salvoEm = instante do salvamento, NÃO refEm); sem ele,
+      edição MANUAL remove a marca; gravação do agente (manual=False: catraca,
+      alvo dinâmico) PRESERVA a marca — revisão 4 W-a;
+    - MESMO valor (reenvio do modal manda stop e alvo juntos): nem carimbo nem
+      marca mudam e `nao_validado` é ignorado, para o salvoEm original não ser
+      renovado (rodada 1 pós-gate; mesma lógica do WR-01)."""
+    if not has_marco:
+        return
+    chave_c = f"{marco}CriadaEm"
+    if novo is None:
+        p.pop(chave_c, None)
+        _marca_pop(p, marco)
+        return
+    if not mudou:
+        return
+    p[chave_c] = _agora_iso()
+    ref = nao_validado.get(marco) if isinstance(nao_validado, dict) else None
+    if isinstance(ref, dict):
+        marcas = p.setdefault("marcoNaoValidado", {})
+        marcas[marco] = {
+            "estado": "pendente",
+            "salvoEm": _agora_iso(),
+            # D-13: gravado como veio (None continua None, nunca 0.0).
+            "precoRefSalvar": ref.get("precoRefSalvar"),
+            "fonteRef": ref.get("fonteRef"),
+            "refEm": ref.get("refEm"),
+        }
+    elif manual:
+        _marca_pop(p, marco)
+
+
+def _marca_pop(p: dict, marco: str) -> None:
+    marcas = p.get("marcoNaoValidado")
+    if isinstance(marcas, dict):
+        marcas.pop(marco, None)
+        if not marcas:
+            p.pop("marcoNaoValidado", None)
+
+
+def atualizar_marca_nao_validado(conn, t: str, marco: str, acao: str, user_id=None) -> bool:
+    """Revalidação da marca D-13 (consumidores: executor_estado.decidir_escopo
+    do 53-05 e a guarda de rollback do 53-09). `acao`: 'limpar' remove a marca
+    do marco; 'lado_errado' só muda o estado (salvoEm, precoRefSalvar, fonteRef
+    e refEm preservados). 1 kv_set. Devolve False, sem escrita, se a posição ou
+    a marca não existe.
+
+    2026-12-13 (item 4 revisado do Gate 53-13): a marca é a ÚNICA coisa que esta
+    função escreve; o rearme sem venda retroativa é o piso de armação em
+    executor_estado. Não toca carimbo, valor do marco, outro marco nem
+    posicaoId; o carimbo só muda pela D-05 (gravação que muda o valor)."""
+    if marco not in ("stop", "alvo"):
+        raise ValueError("marco inválido: use 'stop' ou 'alvo'.")
+    if acao not in ("limpar", "lado_errado"):
+        raise ValueError("ação inválida: use 'limpar' ou 'lado_errado'.")
+    positions = get(conn, "positions", user_id=user_id)
+    p = next((x for x in positions if x["t"] == t), None)
+    if p is None:
+        return False
+    marcas = p.get("marcoNaoValidado")
+    if not isinstance(marcas, dict) or not isinstance(marcas.get(marco), dict):
+        return False
+    if acao == "limpar":
+        _marca_pop(p, marco)
+    else:
+        marcas[marco]["estado"] = "lado_errado"
+    db.kv_set(conn, "positions", positions, user_id=user_id)
+    return True
+
+
 def set_position(conn, t: str, stop=None, alvo=None, has_stop=False, has_alvo=False,
                   alvo_extensoes=None, user_id=None, preco_ref=None, gestao_auto=None,
-                  manual=False, stop_inicial=None) -> None:
+                  manual=False, stop_inicial=None, nao_validado=None) -> None:
     """...`manual=True` = edição do USUÁRIO (rota PUT): reancora o 1R da gestão
     (review WR-03) — `stopInicial` passa a ser o stop que ele assumiu, se estiver
     abaixo do PM; stop limpo ou ≥ PM remove a âncora (sem risco original, a
@@ -671,8 +767,9 @@ def set_position(conn, t: str, stop=None, alvo=None, has_stop=False, has_alvo=Fa
                 motivo = setups.validar_marcos(novo_stop, novo_alvo, preco=preco_ref, avg=p.get("avg"))
                 if motivo:
                     raise ValueError(motivo)
+            mudou_stop = has_stop and novo_stop != p.get("stop")
+            mudou_alvo = has_alvo and novo_alvo != p.get("alvo")
             if has_stop:
-                mudou_stop = novo_stop != p.get("stop")
                 p["stop"] = novo_stop
                 # quick 261023-msp (review WR-01): "Aplicar" do marco já gravado
                 # (modal lê o gravado primeiro) não é edição — o 1R fica intacto.
@@ -680,6 +777,10 @@ def set_position(conn, t: str, stop=None, alvo=None, has_stop=False, has_alvo=Fa
                     _reancorar_stop_inicial(p)
             if has_alvo:
                 p["alvo"] = novo_alvo
+            # Fase 53 D-05/D-13/H-03 (2026-12-12): carimbo de vigência e marca
+            # "não validado" por marco. Só gravação que MUDA o valor mexe neles.
+            _carimbar_e_marcar(p, "stop", has_stop, mudou_stop, novo_stop, manual, nao_validado)
+            _carimbar_e_marcar(p, "alvo", has_alvo, mudou_alvo, novo_alvo, manual, nao_validado)
             if stop_inicial is not None:
                 p["stopInicial"] = float(stop_inicial)
             if gestao_auto is not None:
@@ -951,6 +1052,12 @@ def buy(conn, t: str, qty: int, price: float, user_id=None, meta=None, origem: s
         if m_stop is not None and not ((existing.get("stop") or existing.get("alvo"))
                                        and not setups.validar_marcos(existing.get("stop"), existing.get("alvo"),
                                                                      preco=price, avg=existing["avg"])):
+            # D-05: carimba só o marco cujo valor de fato mudou; a marca
+            # "não validado" (D-13) é preservada (W-a).
+            if m_stop != existing.get("stop"):
+                existing["stopCriadaEm"] = _agora_iso()
+            if m_alvo != existing.get("alvo"):
+                existing["alvoCriadaEm"] = _agora_iso()
             existing["stop"], existing["alvo"] = m_stop, m_alvo
             existing["stopInicial"] = m_stop
             existing["gestaoAuto"] = True
@@ -962,8 +1069,13 @@ def buy(conn, t: str, qty: int, price: float, user_id=None, meta=None, origem: s
             _reancorar_stop_inicial(existing)
     else:
         pos = {"t": t, "qty": qty, "avg": round(price, 2), "stop": m_stop, "alvo": m_alvo,
-               "abertaEm": now_str()}
+               "abertaEm": now_str(),
+               # D-07/R-05: nonce de instância (id da Ordem não colide entre
+               # vender tudo e recomprar o mesmo ticker). Posição antiga sem
+               # posicaoId segue válida.
+               "posicaoId": uuid.uuid4().hex[:12]}
         if m_stop is not None:
+            pos["stopCriadaEm"] = pos["alvoCriadaEm"] = _agora_iso()
             pos["stopInicial"] = m_stop
             pos["gestaoAuto"] = True
             pos["marcosOrigem"] = "motor"
