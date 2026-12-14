@@ -17,8 +17,9 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
-from . import db, obslog, skill_ref, store
-from boris_engine.tipos import BRT, R6_PERNA, Acao, Lado, TipoOrdem
+from . import db, executor_estado, motor_sombra, obslog, skill_ref, store
+from .calendario_pregao import CalendarioPregao
+from boris_engine.tipos import BRT, R1_FRESCOR, R2_GAP, R6_PERNA, Acao, Lado, TipoOrdem
 
 _ANON = "__anon__"
 _TOL_MARCO = 0.01  # tolerância de centavo ao comparar o marco gravado com o gatilho da Ordem
@@ -230,3 +231,398 @@ def evento_nao_executado(ticker, marco, motivo, preco, limite=None, fonte=None) 
                  f"não foi feita ({mp.replace('_', ' ')}). Nada foi vendido."),
         "naoExecutado": agent._marco_nao_executado(tipo, mp, ticker, preco, limite, fonte),
     }
+
+
+# ===========================================================================
+# 53-09: orquestração do ciclo (A1) — decidir -> política do produto -> aplicar
+# ===========================================================================
+# Fase 53, D-01/D-03/D-04/D-11. `agent._run_cycle_inner` chama `ciclo_a1` em
+# `on` e `sombra` em `sombra`; o legado de A1 continua no agent.py atrás de
+# `modo != "on"`. NENHUMA aritmética financeira aqui (princípio 5): preço e pnl
+# vêm do motor e de `store.venda_nucleo` (via `aplicar`).
+# O motor é sempre chamado pelo atributo do módulo (`executor_estado.decidir_escopo`,
+# `motor_sombra.comparar`), nunca por `from ... import`, para o monkeypatch dos testes.
+
+# Contador em memória (escopo -> ciclos seguidos com >=1 decisão em transacao_alheia /
+# banco_ocupado). Zera no restart do processo (aceito: a falha volta a ser contada em
+# 4 ticks). Revisão 4 (W-f).
+_FALHAS_INTERNAS: dict = {}
+_LIMITE_FALHAS = 3
+_MOTIVOS_FALHA_INTERNA = ("transacao_alheia", "banco_ocupado")
+
+
+def _chave_escopo(escopo) -> str:
+    return escopo if escopo else _ANON
+
+
+def contar_falha_interna(escopo) -> int:
+    """Soma 1 ao contador do escopo (o ramo `on` do agent chama quando o `ciclo_a1`
+    inteiro levanta). Devolve o novo valor."""
+    k = _chave_escopo(escopo)
+    _FALHAS_INTERNAS[k] = _FALHAS_INTERNAS.get(k, 0) + 1
+    return _FALHAS_INTERNAS[k]
+
+
+def _num_ok(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v \
+        and abs(v) != float("inf")
+
+
+def _preco_getter(quotes_data, t):
+    q = (quotes_data or {}).get(t) if isinstance(quotes_data, dict) else None
+    p = q.get("price") if isinstance(q, dict) else None
+    return float(p) if _num_ok(p) else None
+
+
+def _fonte_getter(quotes_data, t):
+    q = (quotes_data or {}).get(t) if isinstance(quotes_data, dict) else None
+    return q.get("source") if isinstance(q, dict) else None
+
+
+def _cruzou(marco, preco, gatilho) -> bool:
+    """Mesma regra de `agent._gatilho_saida`: stop <=, alvo >=."""
+    if not _num_ok(preco) or not _num_ok(gatilho):
+        return False
+    return preco <= gatilho if marco == "stop" else preco >= gatilho
+
+
+def politica_a1(decisoes, ordens, par, ag, posicoes, agora) -> dict:
+    """Política do produto sobre as decisões EXECUTAR (R-12). PURA e fonte única:
+    `ciclo_a1` e `sombra` a usam. Devolve {ordem_id: None | "sinalizar" | "teto_diario"
+    | "teto_operacao" | "lastro"} só para decisões EXECUTAR. Contador simulado de
+    opsToday (dia BRT de `agora`): cada decisão liberada consome uma operação."""
+    par = par or {}
+    ag = ag or {}
+    hoje = agora.astimezone(BRT).date().isoformat()
+    feitas = int(ag.get("opsToday") or 0) if ag.get("opsDate") == hoje else 0
+    teto_dia = int(par.get("maxOpsDia") or 3)
+    teto_val = float(par.get("maxValorOp") or 0)
+    por_t = {p.get("t"): p for p in (posicoes or []) if isinstance(p, dict)}
+    saida: dict = {}
+    for d in decisoes or []:
+        if d.acao is not Acao.EXECUTAR:
+            continue
+        ent = (ordens or {}).get(d.ordem_id)
+        ordem = ent[0] if ent else None
+        pos = ent[1] if ent else por_t.get(d.ticker)
+        exe = d.execucao
+        if par.get("mode") != "executar":
+            saida[d.ordem_id] = "sinalizar"
+            continue
+        qtd = int(ordem.qtd) if ordem is not None else 0
+        if pos is not None and qtd and store.qty_livre(pos) < qtd:
+            saida[d.ordem_id] = "lastro"
+            continue
+        if feitas >= teto_dia:
+            saida[d.ordem_id] = "teto_diario"
+            continue
+        valor_op = qtd * float(exe.preco_execucao) if exe is not None else 0.0
+        if teto_val > 0 and valor_op > teto_val:
+            saida[d.ordem_id] = "teto_operacao"
+            continue
+        saida[d.ordem_id] = None
+        feitas += 1
+    return saida
+
+
+def _medir_abertura(quotes_data, agora) -> None:
+    """D-08: medição da abertura sem requisição nova (usa o quotes_data pronto)."""
+    try:
+        cal = CalendarioPregao()
+        dia = agora.astimezone(BRT).date()
+        vesperas = {}
+        for t in list((quotes_data or {}).keys()):
+            vela = executor_estado.vela_do_pregao_anterior(t, dia)
+            if isinstance(vela, dict) and _num_ok(vela.get("open")):
+                vesperas[t] = vela["open"]
+        motor_sombra.medir_abertura(quotes_data, agora, cal, vesperas=vesperas)
+    except Exception as e:  # noqa: BLE001 - medição nunca derruba o ciclo
+        obslog.log("motor", "medir_abertura falhou", level="warn", erro=repr(e))
+
+
+def _marcas_do_snapshot(posicoes) -> frozenset:
+    """Conjunto de (t, marco) com `marcoNaoValidado` presente nas posições que a
+    sombra recebeu (snapshot de ANTES da guarda legada). Total: chave stop/alvo
+    presente conta qualquer que seja o valor; marca presente que não é dict marca
+    os dois marcos; posição que não é dict ou sem `t` string é pulada."""
+    out: set = set()
+    try:
+        for p in posicoes or ():
+            if not isinstance(p, dict) or not isinstance(p.get("t"), str):
+                continue
+            m = p.get("marcoNaoValidado")
+            if m is None:
+                continue
+            if isinstance(m, dict):
+                for marco in ("stop", "alvo"):
+                    if marco in m:
+                        out.add((p["t"], marco))
+            else:
+                out.add((p["t"], "stop"))
+                out.add((p["t"], "alvo"))
+    except Exception as e:  # noqa: BLE001
+        obslog.log("motor", "marcas do snapshot da sombra falharam", level="warn", erro=repr(e))
+    return frozenset(out)
+
+
+# ---- textos (frases do legado de agent.py; origem apontada) ----------------
+def _texto_sinal(t, marco, preco) -> str:
+    # Mesmo texto de agent.py ("Sinal do agente", ramo `par["mode"] != "executar"`).
+    motivo = "stop atingido" if marco == "stop" else "alvo atingido"
+    return (f"Sinal do agente: {t} com {motivo} (R$ {skill_ref.num_br(preco)}). "
+            f"Modo 'apenas sinalizar' — nenhuma operação feita.")
+
+
+def _texto_lastro(t, marco, preco, pos) -> str:
+    motivo = "stop atingido" if marco == "stop" else "alvo atingido"
+    trav = (pos or {}).get("qtyTravada")
+    quem = f"{trav} ação(ões) estão travadas" if trav else "as ações estão travadas"
+    return (f"{t} com {motivo} (R$ {skill_ref.num_br(preco)}): nenhuma venda foi feita porque "
+            f"{quem} como lastro de uma CALL coberta aberta — recompre a call para liberar. "
+            f"Nada foi debitado do teto diário de operações. Este aviso aparece uma vez por dia.")
+
+
+def _texto_marco_nao_validado(t, marco) -> str:
+    return (f"{t}: o {marco} foi salvo sem conferir com a cotação e ainda não foi confirmado; "
+            f"nenhuma venda simulada foi feita. Revise o {marco} para reativar a proteção automática.")
+
+
+def _texto_falha_interna(t, marco) -> str:
+    return (f"{t}: a venda simulada pelo {marco} não foi feita por uma falha interna do servidor. "
+            f"O sistema tenta de novo a cada ciclo.")
+
+
+def ciclo_a1(conn, escopo, posicoes_efetivas, option_positions, par, ag, app_mode, quotes_data,
+             agora, *, server_enabled, silenciar_cotacao=False, tick_em=None,
+             tickers_observados=None) -> dict:
+    """A1 em `on` (D-01/D-03): decidir -> política do produto -> aplicar -> eventos.
+    SÍNCRONA. Devolve {"events", "executed", "marcosBarrados"}. Falha de uma
+    decisão não derruba as outras; falha de `decidir_escopo` propaga (o agent
+    contém). D-11: `naoExecutado` só com `par["mode"] == "executar"`, com ou sem
+    `serverEnabled`."""
+    from . import agent  # import local: agent importa executor
+    ctx = executor_estado.decidir_escopo(
+        conn, escopo, posicoes_efetivas, option_positions, par, quotes_data, agora,
+        tick_em=tick_em, tickers_observados=tickers_observados)
+    politica = politica_a1(ctx.decisoes, ctx.ordens, par, ag, posicoes_efetivas, agora)
+    mode_exec = (par or {}).get("mode") == "executar"
+    por_t = {p.get("t"): p for p in (posicoes_efetivas or []) if isinstance(p, dict)}
+    events: list = []
+    barrados: list = []
+    afetados: list = []   # (t, marco, preco) em transacao_alheia/banco_ocupado
+    executed = 0
+    _medir_abertura(quotes_data, agora)
+
+    def _barra(t):
+        if t not in barrados:
+            barrados.append(t)
+
+    def _sinal(t, marco, preco):
+        texto = _texto_sinal(t, marco, preco)
+        if server_enabled:
+            events.append({"time": agent._now_str(), "kind": "warn", "text": texto})
+        else:
+            # W-c: conta H-01 passa por aqui a cada tick; 1x por (ticker, marco) por dia.
+            events.extend(agent._aviso_diario(conn, escopo, "avisoSinalAgente",
+                                              f"{marco}:{t}", t, texto))
+
+    def _barrado_politica(motivo, t, marco, preco, pos, fonte):
+        # teto_diario | teto_operacao | lastro (D-11: mode executar já garantido).
+        if motivo == "lastro":
+            for ev in agent._avisar_lastro_travado(
+                    conn, escopo, t, _texto_lastro(t, marco, preco, pos), marco):
+                ev["naoExecutado"] = agent._marco_nao_executado(marco, "lastro", t, preco, None, fonte)
+                events.append(ev)
+            return
+        limite = (par.get("maxOpsDia") if motivo == "teto_diario" else par.get("maxValorOp"))
+        events.append(evento_nao_executado(t, marco, motivo, preco, limite, fonte))
+
+    for d in ctx.decisoes:
+        ent = ctx.ordens.get(d.ordem_id)
+        if ent is None:
+            continue
+        ordem, pos, marco = ent
+        t = ordem.ticker
+        preco_g = _preco_getter(quotes_data, t)
+        fonte = _fonte_getter(quotes_data, t)
+        try:
+            if d.acao is Acao.EXECUTAR:
+                exe = d.execucao
+                preco = preco_g if preco_g is not None else (
+                    float(exe.preco_execucao) if exe is not None else float(ordem.gatilho))
+                pol = politica.get(d.ordem_id)
+                if pol == "sinalizar":
+                    _sinal(t, marco, preco)
+                    continue
+                if pol in ("teto_diario", "teto_operacao", "lastro"):
+                    _barrado_politica(pol, t, marco, preco, pos, fonte)
+                    continue
+                res = aplicar(conn, escopo, d, ordem, par, agora=agora)
+                if res.executada:
+                    executed += 1
+                    events.append(evento_execucao(ordem, d, res, quotes_data.get(t), marco))
+                    continue
+                m = res.motivo
+                if m in ("ja_executada", "obsoleta"):
+                    obslog.log("motor", "decisão sem efeito (já executada ou obsoleta)",
+                               level="info", t=t, marco=marco, motivo=m)
+                elif m in _MOTIVOS_FALHA_INTERNA:
+                    _barra(t)
+                    afetados.append((t, marco, preco))
+                    obslog.log("motor", "decisão adiada para o próximo ciclo",
+                               level="warn" if m == "banco_ocupado" else "error",
+                               t=t, marco=marco, motivo=m)
+                elif m in ("teto_diario", "teto_operacao", "lastro"):
+                    _barrado_politica(m, t, marco, preco, pos, fonte)
+                else:
+                    obslog.log("motor", "aplicar recusou a decisão", level="warn",
+                               t=t, marco=marco, motivo=m)
+            elif d.acao is Acao.ENFILEIRAR:
+                if not _cruzou(marco, preco_g, ordem.gatilho):
+                    continue  # o motor enfileira toda ordem com cotação velha; sem cruzar, nada a dizer
+                if silenciar_cotacao:
+                    obslog.log("motor", "cotação de cache não vira aviso (tick H-01)", level="info",
+                               t=t, marco=marco, regra=d.regra_id)
+                    continue
+                if d.regra_id == R1_FRESCOR:
+                    if d.motivo != "cotacao_atrasada":
+                        _barra(t)
+                    q = quotes_data.get(t) or {}
+                    fr = q.get("frescor") if isinstance(q.get("frescor"), dict) else None
+                    from . import frescor as _frescor
+                    razao = (_frescor.frase(fr, q.get("source")) if fr and fr.get("ok") is False
+                             else "a cotação disponível não está atualizada o bastante para executar")
+                    texto = (f"{t} com {marco} atingido (cotação R$ {skill_ref.num_br(preco_g)}), mas "
+                             f"{razao}. Nenhuma venda simulada foi feita: o {marco} segue armado e o "
+                             f"ciclo tenta de novo com cotação do pregão atual. Este aviso aparece "
+                             f"uma vez por dia.")
+                    chave_kv, motivo_ne = "avisoCotacaoAtrasada", "cotacao_atrasada"
+                elif d.regra_id == R2_GAP:
+                    _barra(t)
+                    texto = (f"{t} com {marco} atingido (cotação R$ {skill_ref.num_br(preco_g)}), mas "
+                             f"não há prova confiável da abertura do pregão. Nenhuma venda simulada "
+                             f"foi feita: o {marco} segue armado e o ciclo tenta de novo. Este aviso "
+                             f"aparece uma vez por dia.")
+                    chave_kv, motivo_ne = "avisoSemAberturaConfiavel", "sem_abertura_confiavel"
+                else:
+                    obslog.log("motor", "ENFILEIRAR de outra regra com cruzamento", level="info",
+                               t=t, marco=marco, regra=d.regra_id, motivo=d.motivo)
+                    continue
+                for ev in agent._aviso_diario(conn, escopo, chave_kv, f"{marco}:{t}", t, texto):
+                    if mode_exec:  # D-11: com ou sem serverEnabled; nunca em sinalizar/Estudo
+                        ev["naoExecutado"] = agent._marco_nao_executado(
+                            marco, motivo_ne, t, preco_g, None, fonte)
+                    events.append(ev)
+            elif d.acao is Acao.REJEITAR:
+                obslog.log("motor", "decisão REJEITAR", level="warn", t=t, marco=marco,
+                           regra=d.regra_id, motivo=d.motivo)
+        except Exception as e:  # noqa: BLE001 - uma decisão não derruba as outras
+            _barra(t)
+            obslog.log("motor", "decisão falhou; contida", level="error", t=t, marco=marco,
+                       erro=repr(e))
+
+    # bloqueios (marca D-13, lastro, dado corrompido)
+    for b in ctx.bloqueios:
+        try:
+            t, marco, motivo = b.get("t"), b.get("marco"), b.get("motivo")
+            if not isinstance(t, str) or marco not in ("stop", "alvo"):
+                continue
+            preco_g = _preco_getter(quotes_data, t)
+            preco = preco_g if preco_g is not None else b.get("preco_gatilho")
+            fonte = _fonte_getter(quotes_data, t)
+            if motivo in ("lado_errado_ao_salvar", "nao_validado_aguardando"):
+                for ev in agent._aviso_diario(conn, escopo, "avisoMarcoNaoValidado",
+                                              f"{marco}:{t}", t, _texto_marco_nao_validado(t, marco)):
+                    if motivo == "lado_errado_ao_salvar" and mode_exec:
+                        ev["naoExecutado"] = agent._marco_nao_executado(
+                            marco, "lado_errado_ao_salvar", t, preco, None, fonte)
+                    events.append(ev)
+            elif motivo == "dado_corrompido":
+                events.extend(agent._aviso_diario(
+                    conn, escopo, "avisoDadoCorrompido", f"{marco}:{t}", t,
+                    f"{t}: os dados do {marco} estão ilegíveis; nenhuma venda simulada foi feita "
+                    f"por ele. Revise a posição."))
+            elif motivo == "lastro":
+                if not _cruzou(marco, preco_g, b.get("preco_gatilho")):
+                    continue
+                if not mode_exec:
+                    _sinal(t, marco, preco_g)
+                    continue
+                _barrado_politica("lastro", t, marco, preco_g, por_t.get(t), fonte)
+        except Exception as e:  # noqa: BLE001
+            obslog.log("motor", "bloqueio falhou; contido", level="error", erro=repr(e))
+
+    # W-f: falha interna repetida (transacao_alheia/banco_ocupado) por escopo
+    k = _chave_escopo(escopo)
+    if afetados:
+        n = _FALHAS_INTERNAS.get(k, 0) + 1
+        _FALHAS_INTERNAS[k] = n
+        if n > _LIMITE_FALHAS:
+            obslog.log("agent", "motor falha interna repetida", level="error",
+                       escopo=k, ticks=n)
+            if mode_exec:  # D-11 / T-53-09-08
+                for t, marco, preco in afetados:
+                    for ev in agent._aviso_diario(conn, escopo, "avisoFalhaInterna",
+                                                  f"{marco}:{t}", t, _texto_falha_interna(t, marco)):
+                        ev["naoExecutado"] = agent._marco_nao_executado(
+                            marco, "falha_interna", t, preco, None, None)
+                        events.append(ev)
+    else:
+        _FALHAS_INTERNAS.pop(k, None)
+
+    return {"events": events, "executed": executed, "marcosBarrados": barrados}
+
+
+def sombra(conn, escopo, posicoes_efetivas, option_positions, par, ag, quotes_data, agora,
+           legado, *, conta_sem_server_enabled=False, tick_em=None,
+           tickers_observados=None) -> None:
+    """D-01/D-02: roda o motor com chaves vazias e sem persistir marcas, aplica a
+    MESMA política do `on` e compara com o desfecho do legado; só grava em
+    `execucoes_sombra` (e o marcador global do piso, fora da carteira). Try total:
+    nunca propaga."""
+    try:
+        ctx = executor_estado.decidir_escopo(
+            conn, escopo, posicoes_efetivas, option_positions, par, quotes_data, agora,
+            chaves=frozenset(), persistir_marcas=False, tick_em=tick_em,
+            tickers_observados=tickers_observados)
+        politica = politica_a1(ctx.decisoes, ctx.ordens, par, ag, posicoes_efetivas, agora)
+        ordens = {oid: {"t": o.ticker, "marco": marco, "gatilho": o.gatilho}
+                  for oid, (o, _pos, marco) in ctx.ordens.items()}
+        try:
+            marcas = _marcas_do_snapshot(posicoes_efetivas)
+        except Exception as e:  # noqa: BLE001
+            obslog.log("motor", "marcas da sombra falharam", level="warn", erro=repr(e))
+            marcas = None
+        linhas = motor_sombra.comparar(
+            ctx.decisoes, ordens, ctx.bloqueios, legado or {},
+            conta_sem_server_enabled=conta_sem_server_enabled, agora=agora,
+            politica=politica, marcas=marcas)
+        motor_sombra.registrar(conn, escopo, linhas, agora)
+        _medir_abertura(quotes_data, agora)
+    except Exception as e:  # noqa: BLE001 - T-53-09-04
+        obslog.log("motor", "sombra falhou; legado segue", level="warn", erro=repr(e))
+
+
+def sombra_somente(conn, escopo, agora, *, tick_em=None) -> None:
+    """Sombra para conta H-01 (sem serverEnabled; 53-10). SÍNCRONA e cache-only
+    (D-08): cotação só de `candle_provider.peek_quote`; ticker sem cache não é
+    comparado, mas é observado. Nunca grava carteira."""
+    try:
+        from . import agent, candle_provider  # import local: sem ciclo
+        positions = store.get(conn, "positions", user_id=escopo) or []
+        ag = store.get(conn, "agent", user_id=escopo) or {}
+        cfg = store.get(conn, "config", user_id=escopo) or {}
+        app_mode = cfg.get("appMode") if isinstance(cfg, dict) else None
+        opcoes = store.get(conn, "optionPositions", user_id=escopo) or []
+        par = agent.agent_params(ag, app_mode=app_mode)
+        tickers = [p["t"] for p in positions if isinstance(p, dict) and p.get("t")]
+        quotes: dict = {}
+        for t in tickers:
+            q = candle_provider.peek_quote(t)
+            if isinstance(q, dict):
+                quotes[t] = q
+        efetivas = [agent._pos_efetiva(p)[0] for p in positions if isinstance(p, dict)]
+        sombra(conn, escopo, efetivas, opcoes, par, ag, quotes, agora, {},
+               conta_sem_server_enabled=True, tick_em=tick_em, tickers_observados=tickers)
+    except Exception as e:  # noqa: BLE001
+        obslog.log("motor", "sombra_somente falhou", level="warn", erro=repr(e))
