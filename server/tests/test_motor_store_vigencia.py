@@ -281,3 +281,47 @@ def test_limpar_marca_nao_toca_carimbo(monkeypatch):
     _sp(c, stop=28.2, has_stop=True, manual=False)
     p = _pos(c)
     assert p["stopCriadaEm"] == "2026-12-11T18:00:00-03:00" and "stop" not in p["marcoNaoValidado"]
+
+
+# ---------------- Task 3: venda_nucleo puro e store.sell identico ----------------
+def test_venda_nucleo_total_parcial_extra_e_sem_mutar():
+    pos = [_base(qty=300), {"t": "OUTRA3", "qty": 100, "avg": 5.0}]
+    hist = [{"x": 1}]
+    snap = copy.deepcopy((pos, hist))
+    np_, cash, h, pnl, ent = store.venda_nucleo(pos, 1000.0, hist, "RENT3", 32.0, 100,
+                                                "stop", "automatico",
+                                                extra={"regra_id": "R1", "execucao_id": "E1"},
+                                                data="2026-12-11 10:00:00")
+    assert (pos, hist) == snap  # nada mutado
+    assert pnl == 200.0 and cash == 4200.0
+    assert [p["qty"] for p in np_ if p["t"] == "RENT3"] == [200]
+    assert next(p for p in np_ if p["t"] == "RENT3")["avg"] == 30.0
+    assert h[0] is ent and h[1:] == hist
+    assert ent == {"date": "2026-12-11 10:00:00", "type": "VENDA", "t": "RENT3", "qty": 100,
+                   "price": 32.0, "pnl": 200.0, "status": "executada", "motivo": "stop",
+                   "origem": "automatico", "regra_id": "R1", "execucao_id": "E1"}
+    np2, _, _, _, ent2 = store.venda_nucleo(pos, 0.0, hist, "RENT3", 28.0, 300, "manual", "manual")
+    assert [p["t"] for p in np2] == ["OUTRA3"] and ent2["pnl"] == -600.0
+    assert "regra_id" not in ent2
+
+
+@pytest.mark.parametrize("qty", [0, -100, 400])
+def test_venda_nucleo_qty_invalida(qty):
+    with pytest.raises(ValueError):
+        store.venda_nucleo([_base(qty=300)], 0.0, [], "RENT3", 30.0, qty, "manual", "manual")
+
+
+def test_sell_total_parcial_e_lastro_livre_menor_que_qty():
+    c = _conn([_base(qty=300)])
+    assert store.sell(c, "RENT3", 32.0, user_id="u1", qty=100) == 200.0
+    assert _pos(c)["qty"] == 200 and _pos(c)["avg"] == 30.0
+    assert db.kv_get(c, "cash", 0, user_id="u1") == 103200.0
+    h = db.kv_get(c, "history", [], user_id="u1")[0]
+    assert h["type"] == "VENDA" and h["qty"] == 100 and h["pnl"] == 200.0 and h["origem"] == "manual"
+    assert store.sell(c, "RENT3", 31.0, user_id="u1") == 200.0  # total
+    assert db.kv_get(c, "positions", [], user_id="u1") == []
+    # lastro: livre (100) < qty (300)
+    c2 = _conn([_base(qty=300, qtyTravada=200)])
+    assert store.sell(c2, "RENT3", 32.0, user_id="u1") == 200.0
+    p = _pos(c2)
+    assert p["qty"] == 200 and p["qtyTravada"] == 200

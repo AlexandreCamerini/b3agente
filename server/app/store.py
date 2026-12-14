@@ -1101,6 +1101,40 @@ def buy(conn, t: str, qty: int, price: float, user_id=None, meta=None, origem: s
     return aplicou
 
 
+def venda_nucleo(positions, cash, history, t: str, price: float, qty: int, motivo: str,
+                 origem: str, extra=None, data=None):
+    """Fase 53 (53-04): aritmética de venda PURA (sem conn, sem kv), a ÚNICA
+    fonte de `pnl = round((price - avg) * qty, 2)` (princípio 5). `store.sell`
+    e o executor do motor chamam esta função; quem chama grava o kv.
+
+    `qty` já é a quantidade a vender (o recorte por lastro/lote de 100 é do
+    chamador). Venda total (qty >= posição) remove a posição; parcial reduz
+    qty e preserva `avg`. Trabalha em CÓPIAS rasas: as listas/dicts recebidos
+    não são mutados (um rollback do executor não deixa objeto alterado em
+    memória). `extra` (ex.: regra_id, execucao_id) entra na entrada do
+    histórico só quando fornecido; `data` default `now_str()`.
+    Devolve (positions, cash, history, pnl, entrada)."""
+    pos = next((p for p in positions if p["t"] == t), None)
+    if pos is None:
+        raise ValueError(f"Não há posição em {t} para vender.")
+    if not isinstance(qty, (int, float)) or isinstance(qty, bool) or qty <= 0:
+        raise ValueError("Quantidade de venda inválida: deve ser maior que zero.")
+    if qty > pos["qty"]:
+        raise ValueError(f"Quantidade de venda ({qty}) maior que a posição em {t} ({pos['qty']}).")
+    pnl = round((price - pos["avg"]) * qty, 2)
+    if qty >= pos["qty"]:
+        novas = [p for p in positions if p["t"] != t]
+    else:
+        novas = [({**p, "qty": p["qty"] - qty} if p["t"] == t else p) for p in positions]  # parcial: avg preservado
+    novo_cash = round(cash + qty * price, 2)
+    entrada = {"date": data if data is not None else now_str(), "type": "VENDA", "t": t, "qty": qty,
+               "price": round(price, 2), "pnl": pnl, "status": "executada", "motivo": motivo,
+               "origem": origem}
+    if extra:
+        entrada.update(extra)
+    return novas, novo_cash, [entrada] + list(history), pnl, entrada
+
+
 def sell(conn, t: str, price: float, user_id=None, qty=None, motivo: str = "manual", origem: str = "manual"):
     """Venda simulada TOTAL (comportamento original, qty=None) ou PARCIAL
     (FASE 2/2.4): qty é normalizado para lotes de 100; parcial mantém o preço
@@ -1141,14 +1175,8 @@ def sell(conn, t: str, price: float, user_id=None, qty=None, motivo: str = "manu
     sold = livre
     if isinstance(qty, (int, float)) and qty > 0:
         sold = min(livre, max(100, round(qty / 100) * 100))
-    pnl = round((price - pos["avg"]) * sold, 2)
-    if sold >= pos["qty"]:
-        positions = [p for p in positions if p["t"] != t]
-    else:
-        pos["qty"] = pos["qty"] - sold  # parcial: avg preservado
-    cash = round(cash + sold * price, 2)
-    history.insert(0, {"date": now_str(), "type": "VENDA", "t": t, "qty": sold, "price": round(price, 2), "pnl": pnl,
-                        "status": "executada", "motivo": motivo, "origem": origem})
+    positions, cash, history, pnl, _entrada = venda_nucleo(
+        positions, cash, history, t, price, sold, motivo, origem)
     db.kv_set(conn, "positions", positions, user_id=user_id)
     db.kv_set(conn, "cash", cash, user_id=user_id)
     db.kv_set(conn, "history", history, user_id=user_id)
