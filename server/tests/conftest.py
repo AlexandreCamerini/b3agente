@@ -18,3 +18,18 @@ import pytest
 @pytest.fixture(autouse=True)
 def _backup_yahoo_do_agente_desligado_na_suite(monkeypatch):
     monkeypatch.setenv("B3_AGENT_FALLBACK_YAHOO", "0")
+
+
+@pytest.fixture(autouse=True)
+def _motor_estado_tick_limpo():
+    """Fase 53 (53-05): o 1º tick, os observados e o espelho do piso de armação
+    são estado de PROCESSO e a suíte roda num processo só; sem isto um teste
+    anterior no mesmo pregão fixa o 1º tick e muda o resultado dos seguintes."""
+    try:
+        from app import executor_estado
+    except ImportError:  # tolerante a ordem de ondas
+        yield
+        return
+    executor_estado.reiniciar_estado_tick()
+    yield
+    executor_estado.reiniciar_estado_tick()
