@@ -262,11 +262,11 @@ a latência pedido→início vai ao obslog (`agent._passada_rapida`).
    DECISIONS.md "Fase 53: regra da D-13 depois do gate 53-13", itens 1, 3, 5 e 6 e
    "Item 4 (revisado, 2026-12-13): piso de armação" (que substitui os itens 2 e 4
    antigos), sobre a composição do bloco "Esclarecimento do item 4" do
-   `53-CONTEXT.md`. Confirmada pelo Alex em 2026-12-13, linha "Confirmação da regra
-   provisória da D-13" do `53-CONTEXT.md` (resposta literal "A", à pergunta
+   `53-CONTEXT.md`. Confirmada pelo Alex em 2026-12-13, linha
+   "Confirmação da regra provisória da D-13" do `53-CONTEXT.md` (resposta literal "A", à pergunta
    "Confirma a regra provisória da D-13 (itens 1-6) com a leitura A ou B para o
    piso de armação?").
-   Superados (preservados nas entradas e no CONTEXT, não vigentes): o bloco D-13
+   Ficam superados (texto superado preservado nas entradas e no CONTEXT, não vigente): o bloco D-13
    literal de "Decisões provisórias do planejamento" (gap pela referência), a
    leitura só pelo instante do salvamento e o rearme por carimbo regravado (itens
    2 e 4 antigos).
