@@ -258,7 +258,7 @@ sombra é o tempo de exposição.
 
 Nos primeiros 20 min do contínuo, `motor_sombra.medir_abertura` grava 1 linha de
 obslog "medicao D-08 abertura" por ticker por minuto (sem rede), com `t`, `asOf` e
-os campos `open`/`low`/`high` de cada fonte. Conferir se são do dia corrente antes
+os campos `price`, `open`, `low`, `high`, `fonte` (origem da cotação) e `openVespera` (open da vela diária da véspera no `candle_cache`, quando há). Conferir se são do dia corrente antes
 de confiar na R2: comparar o `open` com o da vela diária da véspera no
 `candle_cache`; igual depois da abertura = fonte devolvendo o pregão anterior.
 

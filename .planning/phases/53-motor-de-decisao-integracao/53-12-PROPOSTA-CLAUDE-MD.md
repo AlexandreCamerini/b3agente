@@ -13,20 +13,22 @@ bullet, como parágrafo indentado de continuação (texto antigo preservado).
 Texto a acrescentar:
 
 ```
-  NOTA (Fase 53, 2026-12-14; gate 53-13): com `B3_MOTOR_EXECUTOR=on`, stop/alvo
-  de marco ALTERADO do lado errado contra cotação válida em cache é recusado com
-  422 (`R4-LADO-ERRADO`, `motor_insumos.validar_ao_salvar`, H-04/R-06); a
-  geometria estrutural (stop ≥ alvo, alvo ≤ preço médio, valor ≤ 0) segue 400 via
-  `setups.validar_marcos`, sem preço. Sem cotação válida (cache frio, fora do
-  contínuo) o PUT grava com a marca "não validado" e revalida no 1º ciclo com
-  cotação válida (H-03/D-13 estreita, gate 53-13 item 4, na composição do
-  Esclarecimento do item 4): se a 1ª cotação válida já está do lado errado, só
-  executa como gap legítimo quando o marco foi salvo antes do contínuo desse
-  pregão, com referência presente e do lado certo; salvo durante o contínuo, sem
-  referência ou com referência do lado errado não executa (fica `lado_errado`,
-  com aviso, até a 1ª cotação válida do lado certo). Com `off` (padrão) vale o 400
-  de hoje. Regra completa: DECISIONS.md "Fase 53: regra da D-13 depois do gate
-  53-13" e docs/OPERACAO-motor-executor.md.
+  NOTA (Fase 53, 2026-12-14; gate 53-13): o 400 da lista acima vale com
+  `B3_MOTOR_EXECUTOR=off` (padrão) e `sombra`. Com `on`, os itens relativos à
+  cotação (stop ≥ cotação, alvo ≤ cotação) saem do 400: marco ALTERADO do lado
+  errado contra cotação válida em cache é recusado com 422 (`R4-LADO-ERRADO`,
+  `motor_insumos.validar_ao_salvar`, H-04/R-06), e sem cotação válida (cache
+  frio, fora do contínuo) o PUT grava com a marca "não validado" e revalida no 1º
+  ciclo com cotação válida (H-03). O 400 fica só para a geometria sem preço
+  (valor ≤ 0, stop ≥ alvo, alvo ≤ preço médio), via `setups.validar_marcos` com
+  `avg` e sem cotação. D-13 da Fase 53 (não confundir com a D-13 da Fase 50
+  acima), estreita, gate 53-13 item 4, na composição do Esclarecimento do item 4:
+  se a 1ª cotação válida já está do lado errado, só executa como gap legítimo
+  quando o marco foi salvo antes do contínuo desse pregão, com referência presente
+  e do lado certo; salvo durante o contínuo, sem referência ou com referência do
+  lado errado não executa (fica `lado_errado`, com aviso, até a 1ª cotação válida
+  do lado certo). Regra completa: DECISIONS.md "Fase 53: regra da D-13 depois do
+  gate 53-13" e docs/OPERACAO-motor-executor.md.
 ```
 
 ## Nota 2: guardrail "Paridade obrigatória" (exceção datada)
