@@ -299,3 +299,72 @@ Fontes: MPO de Negociação da B3
 OC 007/2026-VPC; OC 006/2026-VPC; OC 055/2026-VNC; OC 057/2026-VNC; página
 de produto "Opções sobre Ações"; listagem "Ofícios e comunicados" consultada em
 12/12/2026.
+
+## 8. Adendo 2026-12-14: integração da Fase 53
+
+As seções 1 a 7 ficam como estavam. Este adendo reconcilia o §7 com o que a
+Fase 53 (Fase 2 do Motor: integração) implementou. Fonte das decisões:
+`DECISIONS.md` (entradas de 2026-12-12 a 2026-12-14 da Fase 53) e o gate 53-13.
+O motor (`server/boris_engine`) não mudou: `VERSAO_MOTOR` segue 1.1.0 (H-08).
+
+### 8.1 §7 × implementação
+
+| §7 | O que a Fase 53 fez |
+|---|---|
+| A9: salvar sem cotação válida | `validar_ordem_ao_salvar` do motor continua devolvendo 409 sem cotação válida (motor intocado, H-08). A rota `PUT /api/position/{ticker}` NÃO propaga o 409: ela usa `motor_insumos.validar_ao_salvar` sobre a cotação de cache, sem rede (`main._position_on`), e grava com a marca "não validado" (`marcoNaoValidado`, com `precoRefSalvar`/`fonteRef`/`refEm` lidos só no servidor). A marca é revalidada no 1º ciclo com cotação válida (`executor_estado.revalidar_nao_validado`). |
+| §4.6 R4: 400 × 422 | Geometria estrutural (stop ≥ alvo, alvo ≤ PM, valor ≤ 0) segue 400 via `setups.validar_marcos`, sem preço. Em `on`, marco de valor alterado do lado errado contra cotação válida em cache vira 422 na rota (H-04, regra `R4-LADO-ERRADO`). Em `off`/`sombra` vale o 400 de hoje. |
+| §4.2 / §7 watchdog 750 s | Fica para a Fase 4 (H-08): `saude_laco` continua em produção como está; esta fase só grava o kv global `motorUltimoTick` por tick e o passa ao `decidir` como `ultimo_tick_em` (vivacidade global, D-12). |
+| Corte do vencimento | O executor passa o corte ao motor (H-06); sem uso nesta fase, porque o vencimento (A3/A4) continua no legado (D-04). |
+| Q1 executor × `serverEnabled` | Stop/alvo de ação em `on` roda para toda conta em Modo Operador com marcos. No tick, contas sem `serverEnabled` (H-01) são decididas só com cotação de cache (zero requisição nova, D-08 literal) e sem catraca; o ciclo completo roda no despertar. |
+| Q2 idade da cotação | 900 s; cada execução grava idade e fonte em `execucoes`. |
+| Calendário | `app.pregao` injetado; sem mudança. |
+| `deviceStore.cycle` | Fica como está. Campos de execução só do servidor (`posicaoId`, `stopCriadaEm`, `alvoCriadaEm`, `marcoNaoValidado`) têm exceção de paridade aprovada (gate 53-13, item 10 (a)). |
+
+### 8.2 Decisões da fase que entram no ADR
+
+- **D-09 e o trade-off:** o executor sempre passa as CALLs vendidas abertas ao
+  motor e nunca liga `perna_vinculada_id`; em `on`, stop/alvo da ação com CALL
+  vendida aberta bloqueia a saída inteira e avisa. Custo: a parte livre da ação,
+  que o legado vende hoje, fica sem proteção automática até a Fase 3.
+- **D-08, correção de redação:** a R2 sem abertura provada só enfileira dentro de
+  `janela_abertura_s = 1200 s`; fora da janela a ausência de abertura não
+  enfileira e a R3 executa a `min(gatilho, último)`.
+- **Persistência:** tabelas `execucoes` (chave R8 única, idade, fonte, modo) e
+  `execucoes_sombra` (sem UNIQUE; a sombra nunca grava a chave R8 que o `on`
+  lê). `executor.aplicar` é a única escrita de venda de stop/alvo de ação em `on`
+  (transação única com `BEGIN IMMEDIATE`).
+- **D-13:** regra por referência em `DECISIONS.md`; implementação em
+  `executor_estado` (piso de armação, marcador global `motorPisoArmacao`).
+- **Delta inerte de `off` (D-01):** campos novos nos mapeadores (open/high/low),
+  tabelas vazias, campos aditivos de posição, kv `motorUltimoTick`, espera do laço
+  por `asyncio.wait_for`, e a guarda de rollback `agent._guarda_marca_nao_validado`
+  no ramo legado de A1 (inerte sem marca). Equivalência travada pelo golden
+  `server/tests/test_motor_off_equivalencia.py`.
+
+### 8.3 Divergências esperadas da sombra e `nao_explicada`
+
+A sombra compara o motor com o que o legado fez e grava em `execucoes_sombra`
+(`motor_sombra.comparar`). Rótulos esperados (não contam contra a virada):
+
+1. `h01_sem_serverEnabled`: conta sem `serverEnabled` (legado não decide no tick);
+2. `d09_call_vendida`: ação com CALL vendida aberta (D-09);
+3. `r2_sem_abertura`: R2 sem abertura provada (R2 enfileira, legado vende);
+4. `alvo_no_limite` (R-13);
+5. `gap_abertura`: só com os dois lados executando;
+6. `r5_lacuna`;
+7. `a13_irmas`;
+8. `r1_mais_estrita`;
+9. `politica_produto`.
+
+`nao_explicada` é toda divergência sem rótulo esperado e é a única que conta
+contra a virada para `on`. Execução por gap do motor (não barrada por política)
+sem rompimento visto pelo legado é SEMPRE `nao_explicada`, porque a prova A1 de
+`regras.py:102-120` (abertura dentro de [mínima, máxima]) não distingue a
+abertura da véspera. A etiqueta informativa `trajetoria_marca` (último rótulo)
+marca divergência cujo (t, marco) tem marca "não validado"; não tira a linha da
+contagem. Quatro divergências sombra × on na trajetória da marca podem não gerar
+linha: ver `docs/OPERACAO-motor-executor.md`.
+
+Trade-off: o motor é o executor único de A1 em `on`, ao custo de uma camada
+nova de estado (`executor_estado`) e de uma fase de sombra; ganho: uma regra por
+decisão, com idempotência persistida e rollback por env.

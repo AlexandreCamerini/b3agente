@@ -220,3 +220,122 @@ sombra, fora do laço, não escreve quando o resultado é `gap_legitimo`; só gr
 `lado_errado` quando é `lado_errado`, espelhando o on. Motivo: o classificador
 gerou um blocker novo em cada uma de três rodadas de revisão. Tirá-lo deixa a
 medição da virada mais conservadora e não cria regra nova.
+
+## 2026-12-14 — Fase 53: decisões do planejamento (D-10..D-13) e revisão 1, confirmadas no gate 53-13
+
+Registro da IMPLEMENTAÇÃO (arquivo e função) das decisões D-10 a D-13, que o Alex
+confirmou no gate 53-13 antes da onda 2. Este plano (53-12) não confirma nada:
+copia a confirmação e diz onde a decisão está no código e como reverter. As
+entradas de 2026-12-12 e 2026-12-13 acima ficam intactas (só acréscimo).
+Confirmação do gate 53-13 (2026-12-12), resposta literal do Alex no chat:
+"aceito as recomendacoes", lida item a item como "confirmado; item 4 → estreita
+com adendo; item 5 → padrão; item 10 → (a)", com os itens 9 e 11 no padrão
+(`53-CONTEXT.md`, bloco "Gate 53-13").
+
+**Meta do despertar (D-06), precisão.** A entrada de 2026-12-12 diz "meta ≤ 5 s".
+Fica precisada, sem reescrevê-la: **até 5 s com o laço ocioso (o tick em
+andamento pode atrasar)**. Durante o corpo do tick o pedido espera o fim do tick;
+a latência pedido→início vai ao obslog (`agent._passada_rapida`).
+
+1. **D-10 (toast honesto em on). Confirmada no gate 53-13 em 2026-12-12 ("aceito as recomendacoes"; item 1: "confirmado").**
+   Com `on`, `/api/cycle`, run-now e o ciclo imediato de buy/sell devolvem
+   `acordado: true`, `cicloEmAndamento: true` e `mensagem` honesta; o front já
+   trata. Onde: `server/app/main.py` (`_ciclo_com_push`, ramo on; `cycle`/run-now),
+   `server/app/despertador.py` (`acordar`). Reverter: `B3_MOTOR_EXECUTOR` off + restart.
+   Nota de código: `/api/cycle` em on ainda chama `get_quotes_exclusive` para
+   montar `out["quotes"]` (resposta de estado, não execução).
+2. **D-11 (push de proteção sem serverEnabled em on). Confirmada no gate 53-13 em 2026-12-12 (item 2: "confirmado").**
+   O funil `naoExecutado` (quick 261211-nex) sai também para contas em Modo
+   Operador com marcos e sem `serverEnabled`, consequência da H-01. Onde:
+   `server/app/executor.py` (`ciclo_a1`; `naoExecutado` só com `par["mode"] == "executar"`),
+   `server/app/skill_ref.py` (frases novas). Em off/sombra, funil de hoje. Reverter: env off + restart.
+3. **D-12 (cadência de A1, Opção B). Confirmada no gate 53-13 em 2026-12-12 (item 3: "confirmado").**
+   A1 roda na cadência `intervalMin` de hoje, sem tick extra e com zero requisição
+   nova (D-08/ADR-010). `ultimo_tick_em` passado a `decidir` é a vivacidade GLOBAL
+   do laço (kv `motorUltimoTick`, gravado em `agent._gravar_ultimo_tick`, lido em
+   `executor_estado.ler_ultimo_tick`), nunca por usuário. A fatia `agente` da brapi
+   é medida em sombra antes de reavaliar a Opção A (A1 a cada 300 s).
+   Trade-off (D-12): perde a marca atrasada de execuções com `intervalMin` tardio;
+   o preço continua seguro (a R1 do motor recusa cotação velha).
+4. **D-13 (H-03 × gap legítimo). Confirmada no gate 53-13, item 4, em 2026-12-12 (Alex, "aceito as recomendacoes"): TROCA → variante ESTREITA com adendo.**
+   Regra vigente, citada por REFERÊNCIA (não reescrita nem parafraseada aqui):
+   DECISIONS.md "Fase 53: regra da D-13 depois do gate 53-13", itens 1, 3, 5 e 6 e
+   "Item 4 (revisado, 2026-12-13): piso de armação" (que substitui os itens 2 e 4
+   antigos), sobre a composição do bloco "Esclarecimento do item 4" do
+   `53-CONTEXT.md`. Confirmada pelo Alex em 2026-12-13, linha "Confirmação da regra
+   provisória da D-13" do `53-CONTEXT.md` (resposta literal "A", à pergunta
+   "Confirma a regra provisória da D-13 (itens 1-6) com a leitura A ou B para o
+   piso de armação?").
+   Superados (preservados nas entradas e no CONTEXT, não vigentes): o bloco D-13
+   literal de "Decisões provisórias do planejamento" (gap pela referência), a
+   leitura só pelo instante do salvamento e o rearme por carimbo regravado (itens
+   2 e 4 antigos).
+   O que esta entrada acrescenta é só a IMPLEMENTAÇÃO:
+   - `executor_estado._composicao_gap` (composição (i)+(ii)+(iii), com a idade da
+     referência do item 5) e `executor_estado.revalidar_nao_validado`;
+   - piso de armação em `executor_estado.decidir_escopo`, com o marcador global kv
+     `motorPisoArmacao` (`executor_estado.piso_de_armacao`, `ler_marcadores`) e o
+     1º tick de processo de `executor_estado.registrar_tick`, chamado só pelo laço
+     em `agent.scheduler_loop` (a passada rápida não registra tick nem escreve
+     `LAST_USER_RUN`); tick identificado por `tick_em` por parâmetro;
+   - guarda legada `agent._guarda_marca_nao_validado`, que grava só a marca
+     (item 6), nunca carimbo, e só com a sessão no contínuo;
+   - leitura (A) do piso de armação, confirmada pelo Alex em 2026-12-13 (resposta
+     literal "A"): sem piso no tick de nascimento do marcador do ticker; o piso do
+     1º tick do laço vale só para ticker que o laço não observava; fora do laço
+     sem gap e sem limpar marca;
+   - piso de rearme no tick de nascimento (c2; só em memória), confirmado pelo Alex
+     na linha `Confirmação de proveniência da D-13 (2026-12-13)` do `53-CONTEXT.md`
+     (resposta literal registrada na linha seguinte).
+   Confirmação de proveniência (2026-12-13), resposta literal do Alex à pergunta fechada sobre os quatro pontos:
+   "Siga c as recomendações". Ficam confirmados: c2, o marcador global gravado também em sombra (amplia o item 6 só com o marcador, nunca carteira), o item 5 do gate e o item 10 (a) do gate.
+   Custos aceitos (sem troca de regra):
+   - "stop salvo sem referência fica sem proteção automática até a 1ª cotação válida do lado certo (adendo) ou edição";
+   - "recusa transitória (banco ocupado) no tick de nascimento perde o gap; a proteção segue pela R3";
+   - "volta off → on no mesmo pregão é restart sem marcador (o off não grava): o gap tardio da Fase 52 vale no 1º tick do processo (laço parado)";
+   - "ticker que o laço não observava (ex.: conta que fica elegível às 14:00) não tem gap: só cruzamento posterior executa (R3)";
+   - regra do despertar fora do laço, confirmada em 2026-12-13 pela linha `Confirmação da regra fora do laço da D-13` do `53-CONTEXT.md` (resposta literal do Alex "P, c1 aceito, c3 ciente"; opção (P), c1 aceito, c3 ciente; c2 confirmado na linha `Confirmação de proveniência da D-13 (2026-12-13)`): a passada rápida do despertar (PUT, buy/sell, `/api/cycle` em on) é fora do laço; se ela vê primeiro a 1ª cotação válida já cruzada de um stop sem marca, a venda sai pela R3 a mercado (T1: 27,94) e não pela R2 a 27,89 do tick de nascimento; a passada não escreve `LAST_USER_RUN`, então o laço segue rodando a conta na cadência `intervalMin`;
+   - "restart com marcador persistido no kv mantém o piso do marcador: só R3 no pregão (a cláusula do restart sem piso vale para o piso do 1º tick, sem marcador)";
+   - "conta com intervalMin maior que não está devida no tick de nascimento do marcador encontra o marcador no tick seguinte e só tem R3";
+   - "exceção no quotes_getter no 1º tick do processo deixa os tickers da conta não observados: no tick seguinte valem o piso do 1º tick e só a R3 (lado conservador)";
+   - "na sombra, o caso legítimo com volta no tick de nascimento (R2 do motor, legado sem rompimento visto) é rotulado nao_explicada por desenho, com a etiqueta trajetoria_marca (Simplificação da sombra, 2026-12-13), e zera a contagem de pregões limpos do critério para on até o Alex revisar a linha";
+   - "ida off → on com marca limpa em off: o off não grava marcador, então no 1º tick do processo novo o gap da véspera pode sair a preço de abertura; caminho recomendado: off → sombra → on (custo aceito pelo Alex, c1 aceito em 2026-12-13, sem bloqueio por código)";
+   - "a 1ª cotação válida sem prova de abertura (sem open/low/high do dia) consome o tick de nascimento do marcador: se a abertura do dia tinha cruzado o marco, o gap legítimo se perde no pregão e sobra só a R3" (aviso para ciência na pergunta da regra fora do laço, registrado em "Regra fora do laço, 2026-12-13" (Custos registrados junto); depende da medição D-08, gate 53-13 item 9 (c), condição (2) do critério para on);
+   - as quatro divergências conhecidas sombra × on na trajetória da marca: gap legítimo com recusa da política ou lastro (o on limpa a marca e a sombra grava `lado_errado` pela guarda legada); gap legítimo que sai ENFILEIRAR (o on limpa a marca e vende pela R3 no tick seguinte, e a sombra fica em `lado_errado`); conta H-01 em `sombra_somente` sem evolução da marca; `/api/cycle` em sombra × `_CYCLE_BUSY` deixando o ticker sem observação no tick. Pela "Simplificação da sombra, 2026-12-13" (citada acima, não reescrita), a linha divergente com marca leva a etiqueta `trajetoria_marca` e, sem rótulo esperado, conta como `nao_explicada`; essas divergências podem não gerar linha; o Alex revisa à mão as linhas `trajetoria_marca` antes da virada e, por sessão, as linhas com rótulos 4 a 9 (`alvo_no_limite`, `gap_abertura`, `r5_lacuna`, `a13_irmas`, `r1_mais_estrita`, `politica_produto`).
+   Reverter: trocar qualquer item da regra é replanejamento; desligar = `B3_MOTOR_EXECUTOR` off + restart.
+5. **H-01 × D-08 (item 5 do gate). Confirmado no gate 53-13 em 2026-12-12 (padrão) e de forma específica em 2026-12-13 ("Siga c as recomendações").**
+   No tick, contas H-01 (sem `serverEnabled`) usam SÓ cotação de cache
+   (`candle_provider.peek_quote`, sem rede, sem snapshot, sem catraca no tick):
+   `agent._ciclo_contas_h01`, `agent._quotes_so_cache`, `agent.list_contas_protecao_h01`.
+   Conta sem cache ou com cache velho não é decidida naquele tick e fica em
+   silêncio (só obslog, linha `motor h01 tick`); no despertar o ciclo completo
+   roda como hoje. Zero requisição nova vale literalmente (D-08, sem
+   reinterpretação). Reverter: env off + restart.
+6. **Exclusão de A2 no tick H-01 (item 7 do gate; D-04, Fase 3).** `somente_protecao=True` pula stop/alvo de opção legada (A2) dessas contas no tick; no despertar roda como hoje. Aviso "Operador desligado" (`list_protecao_sem_operador`) mantido como hoje em todos os modos (item 6 do gate).
+7. **Abertura da véspera (item 9 do gate, revisão 2).** Filtro heurístico pela
+   vela diária do pregão anterior no `candle_cache` (`executor_estado.vela_do_pregao_anterior`;
+   só cache, não age sem vela); gap do motor (não barrado por política) sem
+   rompimento visto pelo legado é sempre `nao_explicada` na sombra
+   (`motor_sombra.comparar`); e a medição D-08 (open/low/high do dia corrente nos
+   20 min iniciais, assinada pelo Alex) é condição do critério para on
+   (`docs/OPERACAO-motor-executor.md`).
+8. **Paridade dos campos só do servidor (item 10 do gate = (a), exceção aprovada em 2026-12-12; confirmada de forma específica em 2026-12-13, "Siga c as recomendações").**
+   Comentário de exceção em `server/app/store.py` e guardião estático
+   `web/tests/test_motor_campos_servidor.mjs` (53-04). Itens 5, 9 e 11 do gate
+   confirmados no padrão (item 11: push `falha_interna`, "Sinal do agente" 1×/dia
+   para conta sem `serverEnabled` e aviso de marco não validado, os três incluídos).
+9. **Critério H-01 para on (revisão 4, W-e):** nas 2 sessões de sombra, ≥1 linha
+   obslog `motor h01 tick` com `decidiu` ≥ 1, ou registro assinado do Alex de que
+   H-01 fica sem efeito no tick.
+
+Limitações de implementação encontradas na execução (2026-12-14), sem troca de
+regra: `pending_orders.py` (~198-207) cria posição nova sem
+`posicaoId`/marcos/carimbo (em on a posição não tem Ordem até o usuário gravar um
+marco por `store.set_position`; recompra no mesmo dia por esse caminho não ganha
+nonce novo e a chave R8 pode coincidir com a de uma venda anterior do mesmo
+ticker), não corrigido na Fase 53 e fica como pendência de plano próprio; marca
+`marcoNaoValidado` malformada (não dict) bloqueia a venda e repete o aviso até o
+usuário regravar o marco (`store.atualizar_marca_nao_validado` devolve False);
+o laço do agente não tem `try/finally` no corpo do tick (guardiões de fonte
+proíbem reindentar), então cancelar no meio do tick deixa o registro do
+despertador velho até o próximo `registrar`.
