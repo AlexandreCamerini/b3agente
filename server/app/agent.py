@@ -22,13 +22,14 @@ imperativos; kill-switch global (env B3_AGENT_KILL=1) e por usuário
 (serverEnabled=false). Fora do pregão (~10h–18h BRT, seg–sex) não roda.
 """
 import asyncio
+import copy
 import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from . import db, frescor, obslog, setups, skill_ref, store
+from . import db, frescor, motor_insumos, obslog, setups, skill_ref, store
 
 INTERVAL_S_DEFAULT = 300
 BRT = timezone(timedelta(hours=-3))
@@ -1172,7 +1173,8 @@ def _bump_ops(conn, scope, ag):
 
 
 async def run_cycle_for(conn, scope, quotes_getter, origem: str = "agendado", snapshot_getter=None,
-                        option_quotes_getter=None) -> dict:
+                        option_quotes_getter=None, somente_protecao: bool = False,
+                        tick_em: datetime | None = None) -> dict:
     """UM ciclo do agente para UM escopo (usuário ou anônimo). Portado do
     /api/cycle e estendido com modo/tetos/trailing. Retorna {events, executed}.
     `quotes_getter(tickers) -> {t: {price, ...}}` é injetado (fake nos testes).
@@ -1188,7 +1190,8 @@ async def run_cycle_for(conn, scope, quotes_getter, origem: str = "agendado", sn
     _CYCLE_BUSY.add(key)
     t0 = time.monotonic()
     try:
-        return await _run_cycle_inner(conn, scope, quotes_getter, origem, t0, snapshot_getter, option_quotes_getter)
+        return await _run_cycle_inner(conn, scope, quotes_getter, origem, t0, snapshot_getter, option_quotes_getter,
+                                      somente_protecao=somente_protecao, tick_em=tick_em)
     except Exception as e:  # noqa: BLE001 — erro do ciclo vira LOG, nunca silêncio
         if scope:
             store.push_agent_log(conn, [{"time": _now_str(), "kind": "error",
@@ -1429,8 +1432,81 @@ def _cotacao_barrada(q) -> bool:
     return isinstance(fr, dict) and fr.get("ok") is False
 
 
+def _guarda_marca_nao_validado(conn, scope, pos: dict, q, fr_ok, breach_stop, hit_alvo, *,
+                               fora_do_laco: bool = False) -> tuple:
+    """Fase 53 (D-02/D-13, rollback; revisão pós-gate): guarda do ramo LEGADO (modo != on).
+    Marca "não validado" gravada em on nunca vira venda pelo legado, nem o gap legítimo (o
+    legado não tem a prova de abertura da R2). Devolve (eventos, bloquear).
+
+    Sem `marcoNaoValidado` é inerte (retorno antecipado, sem import nem kv: golden do off).
+    Não reimplementa a checagem: usa `executor_estado.revalidar_nao_validado` (mesma R1 do
+    motor, regra de sessão e o fail-closed de marca com estado fora do esperado; o `fr_ok` do legado só olha
+    a idade e NÃO é o critério). Escreve SÓ a marca, via `store.atualizar_marca_nao_validado`;
+    NUNCA grava carimbo (item 4 revisado, DECISIONS 2026-12-13): a venda retroativa na volta
+    para on é barrada pelo piso de armação do executor, não por aqui.
+    `fora_do_laco` (sombra sem tick do laço): só PIORA a marca (lado_errado); limpar e
+    gap_legitimo não escrevem, espelhando o on fora do laço. `pos` é uma cópia local: a marca
+    é reatribuída (dict novo), nunca mutada."""
+    marcas = pos.get("marcoNaoValidado")
+    if marcas is None:
+        return [], False
+    from . import executor_estado  # import local: só com marca presente
+    from .calendario_pregao import CalendarioPregao
+    agora = _agora_brt()
+    cal = CalendarioPregao()
+    t = pos["t"]
+    marcados = [m for m in ("stop", "alvo") if (not isinstance(marcas, dict) or m in marcas)]
+    for marco in marcados:
+        try:
+            r = executor_estado.revalidar_nao_validado(pos, marco, q, agora, cal)
+        except Exception as e:  # noqa: BLE001 — marca não muda, segue bloqueando
+            obslog.log("agent", "revalidar marca nao validado falhou", level="warn", t=t,
+                       marco=marco, erro=repr(e))
+            r = "pendente"
+        atual = marcas.get(marco) if isinstance(marcas, dict) else None
+        estado = atual.get("estado") if isinstance(atual, dict) else None
+        acao = None
+        if r in ("limpar_legitimo", "limpar_rearme") and not fora_do_laco:
+            acao = "limpar"
+        elif r in ("gap_legitimo", "lado_errado") and estado == "pendente" \
+                and not (fora_do_laco and r == "gap_legitimo"):
+            acao = "lado_errado"
+        if acao is None:
+            continue
+        try:
+            gravou = store.atualizar_marca_nao_validado(conn, t, marco, acao, user_id=scope)
+        except Exception as e:  # noqa: BLE001
+            obslog.log("agent", "gravar marca nao validado falhou", level="warn", t=t,
+                       marco=marco, erro=repr(e))
+            gravou = False
+        if gravou and isinstance(marcas, dict):
+            if acao == "limpar":
+                marcas = {k: v for k, v in marcas.items() if k != marco}
+            else:
+                marcas = {**marcas, marco: {**atual, "estado": "lado_errado"}}
+            if marcas:
+                pos["marcoNaoValidado"] = marcas
+            else:
+                pos.pop("marcoNaoValidado", None)
+    marco_cruzado = "stop" if breach_stop else ("alvo" if hit_alvo else None)
+    if marco_cruzado is None:
+        return [], False
+    restante = pos.get("marcoNaoValidado")
+    if restante is None or (isinstance(restante, dict) and marco_cruzado not in restante):
+        return [], False
+    texto = (f"{t}: o {marco_cruzado} foi salvo sem conferir com a cotação e ainda não foi "
+             f"confirmado; nenhuma venda simulada foi feita. Revise o {marco_cruzado} para "
+             f"reativar a proteção automática.")
+    return _aviso_diario(conn, scope, "avisoMarcoNaoValidado", f"{marco_cruzado}:{t}", t, texto), True
+
+
 async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, snapshot_getter=None,
-                           option_quotes_getter=None) -> dict:
+                           option_quotes_getter=None, somente_protecao: bool = False,
+                           tick_em: datetime | None = None) -> dict:
+    # Fase 53 (D-01): o modo é lido UMA vez por ciclo. off = caminho legado intacto
+    # (golden de test_motor_off_equivalencia); sombra = legado igual + comparação;
+    # on = A1 (stop/alvo de ação) só por executor.ciclo_a1 (D-03).
+    _modo = motor_insumos.modo()
     positions = store.get(conn, "positions", user_id=scope) or []
     ag = store.get(conn, "agent", user_id=scope) or {}
     # Trava estrutural (Fase A): o ciclo PRECISA saber o appMode real do
@@ -1475,9 +1551,13 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
     if not in_market_hours():
         eventos = _avisar_fora_pregao(conn, scope, par, app_mode, positions, quotes_data,
                                       store.get(conn, "optionPositions", user_id=scope) or [])
-        executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, 0, eventos,
-                                          app_mode=app_mode, somente_vencimento=True,
-                                          snapshot_getter=snapshot_getter)
+        if somente_protecao:
+            # Fase 53 (D-04): tick H-01 só protege; vencimento de opção é do ciclo acordado.
+            executed = 0
+        else:
+            executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, 0, eventos,
+                                              app_mode=app_mode, somente_vencimento=True,
+                                              snapshot_getter=snapshot_getter)
         if eventos:
             store.push_events(conn, eventos, user_id=scope)
             if scope:
@@ -1494,7 +1574,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
     # custo: 1 snapshot por posição com stop (cache L2 do provedor).
     if ((par["rules"]["trailing"] and par["trailingMode"] != "percentual") or par["alvoDinamico"]
             or any(_gestao_ligada(p) for p in positions or [])) \
-            and snapshot_getter is not None and positions:
+            and snapshot_getter is not None and positions and not somente_protecao:
         for p in positions:
             try:
                 snap = await snapshot_getter(p["t"])
@@ -1504,6 +1584,14 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                 events.append({"time": _now_str(), "kind": "warn",
                                "text": f"Contexto técnico de {p['t']}: indisponível ({e}). "
                                        f"Usando os defaults neste ciclo."})
+    # Fase 53 (D-01/D-05, leitura (A) da D-13): em on e sombra o motor observa os tickers de
+    # TODAS as posições do escopo, também os sem cotação (o loop faz `continue` neles antes
+    # do ponto de coleta abaixo). `_a1_tickers`/`_sombra_pos`/`_legado` são só coletores
+    # locais: inertes em off.
+    _tickers_escopo = ([p["t"] for p in positions if p.get("t")] if _modo != "off" else [])
+    _a1_tickers: list = []
+    _sombra_pos: list = []
+    _legado: dict = {}
     for pos in list(positions):
         # M9 (auditoria 2026-12-09): try POR POSIÇÃO. Antes, um dado
         # corrompido numa posição (ex.: `qty` string) levantava e derrubava o
@@ -1536,7 +1624,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             # avaliação da gestão (stop ainda abaixo do PM), antes de o trailing
             # subir o stop e encolher o R a cada ajuste.
             if gestao_on and not isinstance(pos.get("stopInicial"), (int, float)) \
-                    and float(pos["stop"]) < float(pos["avg"]):
+                    and float(pos["stop"]) < float(pos["avg"]) and not somente_protecao:
                 try:
                     store.set_position(conn, pos["t"], stop_inicial=pos["stop"], user_id=scope)
                     pos = {**pos, "stopInicial": float(pos["stop"])}
@@ -1546,7 +1634,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             # 261211-psj: sem frescor, gestão/trailing NÃO ajustam o stop (o preço
             # pode ser o fechamento de outro pregão; nenhum marco do usuário muda
             # por dado velho). `_gatilho_saida` segue calculado só para avisar.
-            if fr_ok and (gestao_on or trail_on):
+            if fr_ok and (gestao_on or trail_on) and not somente_protecao:
                 ctx_p = ctxs.get(pos["t"])
                 cands = []
                 if gestao_on:
@@ -1587,7 +1675,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             # F3: alvo batido, sem stop rompido — antes de fechar, tenta ESTENDER.
             # Só quando o Alex ligou (`alvoDinamico`); senão o comportamento de
             # sempre (fecha no alvo) continua intacto.
-            if fr_ok and hit_alvo and not breach_stop and par["alvoDinamico"]:
+            if fr_ok and hit_alvo and not breach_stop and par["alvoDinamico"] and not somente_protecao:
                 novo_alvo, criterio = avaliar_alvo_dinamico(price, pos, ctxs.get(pos["t"]))
                 if novo_alvo is not None:
                     usadas = int(pos.get("alvoExtensoes") or 0) + 1
@@ -1601,7 +1689,34 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                         events.append({"time": _now_str(), "kind": "info",
                                        "text": f"Alvo dinâmico: {pos['t']} {criterio}."})
                         pos = {**pos, "alvo": novo_alvo, "alvoExtensoes": usadas}
+                        pos_ef = {**pos_ef, "alvo": novo_alvo}  # Fase 53: a sombra enxerga o alvo estendido
                         hit_alvo = False
+            # Fase 53 (D-01/D-03/D-05): a partir daqui o A1 legado (venda de stop/alvo) é do
+            # modo. Em on o `continue` abaixo impede o bloco legado inteiro (D-03): a venda
+            # sai só por executor.ciclo_a1 -> executor.aplicar, DEPOIS do loop, com a posição
+            # já catracada relida do kv (D-05). O bloco legado continua no código, atrás de
+            # `_modo != "on"`; nada foi apagado ou movido.
+            if _modo in ("on", "sombra"):
+                _a1_tickers.append(pos["t"])
+                if _modo == "on":
+                    continue
+                # sombra: cópia de ANTES da guarda e da venda legada; o dict aninhado da marca
+                # é copiado fundo (a guarda nunca muta o snapshot que a sombra recebe).
+                _sombra_pos.append(
+                    {**pos_ef, "marcoNaoValidado": copy.deepcopy(pos_ef["marcoNaoValidado"])}
+                    if "marcoNaoValidado" in pos_ef else dict(pos_ef))
+            # Fase 53 (D-02/D-13, rollback): marca "não validado" gravada em on nunca vira
+            # venda pelo legado (modo != on). Sem marca é inerte (golden do off).
+            if pos.get("marcoNaoValidado") is not None:
+                pos = dict(pos)  # a guarda reatribui a marca na cópia local
+                _ev_g, _bloq_g = _guarda_marca_nao_validado(
+                    conn, scope, pos, q, fr_ok, breach_stop, hit_alvo,
+                    fora_do_laco=(_modo == "sombra" and tick_em is None))
+                events.extend(_ev_g)
+                if _bloq_g:
+                    _legado[(pos["t"], "stop" if breach_stop else "alvo")] = {
+                        "executou": False, "preco": None, "motivo": "marco_nao_validado"}
+                    continue
             if not (breach_stop or hit_alvo):
                 continue
             motivo = "stop atingido" if breach_stop else "alvo atingido"
@@ -1620,6 +1735,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                 # só quando o servidor de fato executaria (executar + serverEnabled).
                 _tipo_fr = "stop" if breach_stop else "alvo"
                 _fr = q["frescor"]
+                _legado[(pos["t"], _tipo_fr)] = {"executou": False, "preco": None,
+                                                 "motivo": _fr.get("motivo")}
                 # Revisão adversarial (2026-12-11): só "fora do pregão corrente"/"sem
                 # carimbo" devolvem o intervalo do usuário (o dado novo pode chegar no
                 # próximo tick). "cotacao_atrasada" é dado válido porém velho: re-rodar a
@@ -1638,6 +1755,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                     events.append(_ev_f)
                 continue
             if par["mode"] != "executar":
+                _legado[(pos["t"], "stop" if breach_stop else "alvo")] = {
+                    "executou": False, "preco": None, "motivo": "sinalizar"}
                 events.append({"time": _now_str(), "kind": "warn",
                                "text": f"Sinal do agente: {pos['t']} com {motivo} (R$ {skill_ref.num_br(price)}). Modo 'apenas sinalizar' — nenhuma operação feita."})
                 continue
@@ -1649,6 +1768,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
             # por posição/dia e segue o laço — sem rejeição, sem consumir teto.
             livre = store.qty_livre(pos)
             if livre <= 0:
+                _legado[(pos["t"], "stop" if breach_stop else "alvo")] = {
+                    "executou": False, "preco": None, "motivo": "lastro"}
                 # 261211-nex (decisão do Alex, 2026-12-11): com o servidor ligado, o
                 # aviso do dia leva `naoExecutado` (o funil manda o push).
                 _tipo_ne = "stop" if breach_stop else "alvo"
@@ -1664,6 +1785,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                     events.append(_ev_l)
                 continue
             if _ops_today(ag) + executed >= par["maxOpsDia"]:
+                _legado[(pos["t"], "stop" if breach_stop else "alvo")] = {
+                    "executou": False, "preco": None, "motivo": "teto_diario"}
                 # 261211-nex: marca o evento para o funil de push (só com serverEnabled);
                 # o `text` segue byte-idêntico.
                 _ev_t = {"time": _now_str(), "kind": "warn",
@@ -1675,6 +1798,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                 events.append(_ev_t)
                 continue
             if par["maxValorOp"] > 0 and valor_op > par["maxValorOp"]:
+                _legado[(pos["t"], "stop" if breach_stop else "alvo")] = {
+                    "executou": False, "preco": None, "motivo": "teto_operacao"}
                 _ev_t = {"time": _now_str(), "kind": "warn",
                          "text": f"Teto por operação (R$ {skill_ref.num_br(par['maxValorOp'])}) excedido em {pos['t']} (R$ {skill_ref.num_br(valor_op)}). Registrado, sem execução."}
                 if ag.get("serverEnabled"):
@@ -1735,6 +1860,8 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                         "stop" if breach_stop else "alvo", "lastro", pos["t"], price, None, q.get("source"))
                 events.append(_ev_p)
                 continue
+            _legado[(pos["t"], "stop" if breach_stop else "alvo")] = {
+                "executou": True, "preco": price, "motivo": "stop" if breach_stop else "alvo"}
             executed += 1
             _bump_ops(conn, scope, store.get(conn, "agent", user_id=scope) or ag)
             if livre < (pos.get("qty") or 0):
@@ -1771,14 +1898,58 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                                     f"Nenhuma operação foi feita nela; as demais posições seguiram "
                                     f"normalmente. Tento de novo no próximo ciclo.")})
             continue
-    executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed, events,
-                                      app_mode=app_mode, somente_vencimento=False,
-                                      snapshot_getter=snapshot_getter)
+    # Fase 53 (D-01/D-03/D-05): A1 pelo motor. Roda DEPOIS do loop (trailing, gestão e alvo
+    # dinâmico já gravaram: o executor recebe a posição catracada, relida do kv) e ANTES de
+    # A2-A5, que seguem pelo legado (D-04). Chamado também com `_a1_tickers` vazio: o motor
+    # observa os tickers sem cotação (leitura (A) da D-13).
+    if _modo == "on":
+        try:
+            from . import executor  # import local: executor importa agent só dentro de funções
+            _pos_kv = store.get(conn, "positions", user_id=scope) or []
+            _a1_pos = [_pos_efetiva(p)[0] for p in _pos_kv if p.get("t") in _a1_tickers]
+            _par_a1 = par
+            if somente_protecao and par["alvoDinamico"]:
+                # tick H-01 é cache-only (D-08), sem ATR: não decide estender alvo; o alvo dessas
+                # contas só é decidido no ciclo acordado. Cópia: `par` é usado por A2-A5.
+                _par_a1 = {**par, "rules": {**par["rules"], "alvo": False}}
+            _r_a1 = executor.ciclo_a1(
+                conn, scope, _a1_pos, store.get(conn, "optionPositions", user_id=scope) or [],
+                _par_a1, ag, app_mode, quotes_data, _agora_brt(),
+                server_enabled=par["serverEnabled"], silenciar_cotacao=somente_protecao,
+                tick_em=tick_em, tickers_observados=_tickers_escopo)
+            events.extend(_r_a1["events"])
+            executed += _r_a1["executed"]
+            marcos_barrados.extend(t for t in _r_a1["marcosBarrados"] if t not in marcos_barrados)
+        except Exception as e:  # noqa: BLE001 — falha do motor não derruba A2-A5 nem cai no legado
+            obslog.log("agent", "motor ciclo_a1 falhou", level="error",
+                       escopo=str(scope)[:8], erro=repr(e))
+            from . import executor
+            executor.contar_falha_interna(scope)
+    elif _modo == "sombra":
+        try:
+            from . import executor
+            executor.sombra(conn, scope, _sombra_pos,
+                            store.get(conn, "optionPositions", user_id=scope) or [], par, ag,
+                            quotes_data, _agora_brt(), _legado,
+                            conta_sem_server_enabled=not par["serverEnabled"], tick_em=tick_em,
+                            tickers_observados=_tickers_escopo)
+        except Exception as e:  # noqa: BLE001 — a sombra nunca derruba o ciclo
+            obslog.log("agent", "motor sombra falhou", level="warn", escopo=str(scope)[:8],
+                       erro=repr(e))
+    if not somente_protecao:  # Fase 53 (D-04): tick H-01 só protege
+        executed = await _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed, events,
+                                          app_mode=app_mode, somente_vencimento=False,
+                                          snapshot_getter=snapshot_getter)
     # Fase B: entrada automática — DEPOIS da saída (stop/alvo) e das opções,
     # de propósito (não faz sentido abrir posição nova no mesmo ciclo em que
     # talvez feche outra do mesmo ticker). Early return interno cobre
     # entradaAuto=False/Modo Estudo sem custo extra de kv.
-    executed = await _avaliar_entradas(conn, scope, ag, par, app_mode, positions, executed, events)
+    if not somente_protecao:
+        executed = await _avaliar_entradas(conn, scope, ag, par, app_mode, positions, executed, events)
+    # Fase 53 (H-01, revisão 2): tick cache-only sem execução não escreve no Diário (evita
+    # empurrar eventos reais para fora do limite da lista e aviso de cotação de ontem).
+    # Com somente_protecao=False é sempre falso e o bloco abaixo é byte a byte o de hoje.
+    _silencioso = bool(somente_protecao and executed == 0 and not events)
     dur = time.monotonic() - t0
     resumo = f"Ciclo ({origem}) em {dur:.1f}s · {len(positions)} posição(ões) · {executed} execução(ões)"
     if backup:
@@ -1797,7 +1968,7 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                    + " — stop/alvo dessas posições não executam até chegar cotação nova;"
                      " tento de novo no próximo ciclo")
         obslog.log("agent", f"cotação atrasada: {', '.join(cotacao_atrasada)} — stop/alvo não executam",
-                   level="warn", uid=str(scope)[:8], origem=origem,
+                   level="info" if _silencioso else "warn", uid=str(scope)[:8], origem=origem,
                    detalhe="; ".join(
                        f"{t}:{quotes_data[t]['frescor'].get('motivo')}/idadeS="
                        f"{quotes_data[t]['frescor'].get('idadeS')}/asOf="
@@ -1810,23 +1981,27 @@ async def _run_cycle_inner(conn, scope, quotes_getter, origem: str, t0: float, s
                    + "; ".join(f"{t} ({motivos_sem[t]})" for t in sem_cotacao)
                    + " — stop/alvo dessas posições NÃO foram avaliados nesta passada; "
                      "tento de novo no próximo ciclo")
-        events.append({"time": _now_str(), "kind": "warn", "text": resumo})
+        if not _silencioso:
+            events.append({"time": _now_str(), "kind": "warn", "text": resumo})
         obslog.log("agent", f"sem cotação: {', '.join(sem_cotacao)} — stop/alvo não avaliados",
-                   level="warn", uid=str(scope)[:8], origem=origem,
+                   level="info" if _silencioso else "warn", uid=str(scope)[:8], origem=origem,
                    motivos="; ".join(
                        f"{t}:{(quotes_data.get(t) or {}).get('motivoBrapi') or '-'}/"
                        f"{(quotes_data.get(t) or {}).get('motivo') or '-'}" for t in sem_cotacao),
                    detalhe=motivos_sem[sem_cotacao[0]])
     elif cotacao_atrasada:
-        events.append({"time": _now_str(), "kind": "warn", "text": resumo})
+        if not _silencioso:
+            events.append({"time": _now_str(), "kind": "warn", "text": resumo})
     elif not events:
-        events.append({"time": _now_str(), "kind": "info",
-                       "text": resumo + ". Nenhum stop/alvo atingido."})
+        if not _silencioso:
+            events.append({"time": _now_str(), "kind": "info",
+                           "text": resumo + ". Nenhum stop/alvo atingido."})
     else:
         events.append({"time": _now_str(), "kind": "info", "text": resumo})
-    store.push_events(conn, events, user_id=scope)
-    if scope:  # log persistente do agente (3.3a) só faz sentido por usuário
-        store.push_agent_log(conn, events, user_id=scope)
+    if not _silencioso:
+        store.push_events(conn, events, user_id=scope)
+        if scope:  # log persistente do agente (3.3a) só faz sentido por usuário
+            store.push_agent_log(conn, events, user_id=scope)
     # `appMode` (260824-i45, item 2): o modo já foi lido acima para o
     # `agent_params`; devolvê-lo poupa o funil D3 de uma leitura de kv por
     # usuário por tick só para escolher o vocabulário do título.
