@@ -233,6 +233,46 @@ def test_integrity_error_vira_ja_executada(monkeypatch):
     assert _estado(c) == antes and _n_exec(c) == 0
 
 
+def test_integrity_error_unique_real_da_chave_r8_vira_ja_executada():
+    # WR-02: a violação UNIQUE REAL (índice da chave R8), sem simular a mensagem.
+    c = _conn()
+    c.execute("INSERT INTO execucoes (user_id, chave_idempotencia, ordem_id, ticker, lado, qtd,"
+              " preco_gatilho, preco_execucao, hora_execucao, cotacao_as_of, idade_cotacao_s,"
+              " fonte, regra_id, versao_motor, atrasada, modo, criado_em) VALUES"
+              " ('u1', ?, 'o', 'PETR4', 'venda', 100, 37.5, 37.5, 'h', 'h', 1, 'brapi', 'R', 'v', 0, 'on', 'x')",
+              (CHAVE,))
+    c.commit()
+    original = db.inserir_execucao
+    # esconde a checagem prévia (SELECT) simulando a corrida: o INSERT bate no UNIQUE de verdade
+    real_execute = c.execute
+
+    class _Conn:
+        def __getattr__(self, n):
+            return getattr(c, n)
+
+        def execute(self, sql, *a):
+            if sql.lstrip().startswith("SELECT 1 FROM execucoes"):
+                return real_execute("SELECT 1 WHERE 0")
+            return real_execute(sql, *a)
+    r = executor.aplicar(_Conn(), "u1", _decisao(), _ordem(), {}, agora=AGORA)
+    assert not r.executada and r.motivo == "ja_executada"
+    assert db.inserir_execucao is original
+
+
+def test_integrity_error_nao_unique_vira_falha_interna_e_nao_grava(monkeypatch):
+    # WR-02: NOT NULL/CHECK não é idempotência; nada gravado, motivo próprio, log de erro.
+    c = _conn()
+    antes = _estado(c)
+
+    def viola(conn, linha):
+        raise sqlite3.IntegrityError("NOT NULL constraint failed: execucoes.regra_id")
+    monkeypatch.setattr(db, "inserir_execucao", viola)
+    r = _aplicar(c)
+    assert not r.executada and r.motivo == "falha_interna"
+    assert "falha_interna" in executor._MOTIVOS_FALHA_INTERNA
+    assert _estado(c) == antes and _n_exec(c) == 0
+
+
 def test_lock_no_begin_vira_banco_ocupado(monkeypatch):
     c = _conn()
     antes = _estado(c)

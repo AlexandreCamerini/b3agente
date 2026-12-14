@@ -145,9 +145,16 @@ def aplicar(conn, escopo, decisao, ordem, par, *, agora) -> ResultadoAplicar:
                             db.kv_set(conn, "agent", {**ag, "opsToday": ops_hoje + 1, "opsDate": hoje},
                                       user_id=escopo, commit=False)
                             resultado = (pnl, entrada, exec_id)
-    except sqlite3.IntegrityError:
-        # UNIQUE(user_id, chave): corrida entre a checagem e o INSERT; a transação já voltou.
-        saida, resultado = "ja_executada", None
+    except sqlite3.IntegrityError as e:
+        if str(e).startswith("UNIQUE constraint failed"):
+            # UNIQUE(user_id, chave): corrida entre a checagem e o INSERT; a transação já voltou.
+            saida, resultado = "ja_executada", None
+        else:
+            # WR-02: NOT NULL/CHECK etc. não é idempotência. Nada foi gravado (rollback); sem
+            # disfarçar de "ja_executada" (silencioso a cada ciclo): conta como falha interna.
+            obslog.log("motor", "executor: violação de integridade que não é a chave R8",
+                       level="error", ordem=ordem.id, t=ordem.ticker, erro=str(e))
+            saida, resultado = "falha_interna", None
     except sqlite3.OperationalError as e:
         # Lock do SQLite depois do busy_timeout (inclusive no BEGIN IMMEDIATE). Sem retentativa
         # aqui: a chave R8 não foi gravada, o ciclo seguinte decide de novo e R8 evita duplicar.
@@ -248,7 +255,7 @@ def evento_nao_executado(ticker, marco, motivo, preco, limite=None, fonte=None) 
 # 4 ticks). Revisão 4 (W-f).
 _FALHAS_INTERNAS: dict = {}
 _LIMITE_FALHAS = 3
-_MOTIVOS_FALHA_INTERNA = ("transacao_alheia", "banco_ocupado")
+_MOTIVOS_FALHA_INTERNA = ("transacao_alheia", "banco_ocupado", "falha_interna")
 
 
 def _chave_escopo(escopo) -> str:
