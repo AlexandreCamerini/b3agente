@@ -3,6 +3,7 @@ User-Agent de navegador + cookie + crumb, cotacoes em UMA requisicao agrupada,
 retry com backoff e rotacao de host. Historico (~1 mes) por ativo, sob demanda.
 """
 import asyncio
+import math
 import random
 import time
 
@@ -99,6 +100,14 @@ async def _yfetch(client: httpx.AsyncClient, path: str, params: dict, retries: i
     raise QuoteUnavailable(f"Yahoo: falha apos varias tentativas ({last_err})")
 
 
+def _preco_pos(v):
+    """Fase 53 D-08: float finito > 0, senão None (bool/str/NaN/0/negativo não contam)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    return v if math.isfinite(v) and v > 0 else None
+
+
 def _map_quote_row(row: dict) -> dict:
     t = str(row.get("symbol", "")).replace(".SA", "")
     price = row.get("regularMarketPrice")
@@ -115,6 +124,10 @@ def _map_quote_row(row: dict) -> dict:
         "currency": row.get("currency", "BRL"),
         # 261211-psj (2026-12-11): carimbo (epoch) retido, aditivo, p/ frescor.
         "asOf": frescor.carimbo_epoch(row.get("regularMarketTime")),
+        # Fase 53 D-08: aditivo, nenhuma requisição nova; None = R2 enfileira (fail-closed)
+        "open": _preco_pos(row.get("regularMarketOpen")),
+        "high": _preco_pos(row.get("regularMarketDayHigh")),
+        "low": _preco_pos(row.get("regularMarketDayLow")),
     }
 
 
@@ -140,7 +153,12 @@ async def _quote_chart(client: httpx.AsyncClient, ticker: str) -> dict:
     prev = meta.get("chartPreviousClose", meta.get("previousClose"))
     change = (price - prev) / prev * 100 if price is not None and prev else 0
     return {"t": ticker, "price": price, "change": change, "previousClose": prev, "currency": meta.get("currency", "BRL"),
-            "asOf": frescor.carimbo_epoch(meta.get("regularMarketTime"))}
+            "asOf": frescor.carimbo_epoch(meta.get("regularMarketTime")),
+            # Fase 53 D-08: aditivo, nenhuma requisição nova; None = R2 enfileira (fail-closed).
+            # Abertura do Yahoo só na série (não buscada aqui): open fica None.
+            "open": None,
+            "high": _preco_pos(meta.get("regularMarketDayHigh")),
+            "low": _preco_pos(meta.get("regularMarketDayLow"))}
 
 
 async def get_quotes(tickers: list) -> dict:

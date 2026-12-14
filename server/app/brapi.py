@@ -13,6 +13,7 @@ Limites do plano GRATUITO, medidos com token real em 11/08/2026
     acontece AQUI, antes de qualquer chamada de rede (`ForaDoPlano`).
 """
 import asyncio
+import math
 import os
 import time
 
@@ -187,6 +188,14 @@ def quote_cached(ticker: str, ttl: float = QUOTE_TTL_BASE):
     return None
 
 
+def _preco_pos(v):
+    """Fase 53 D-08: float finito > 0, senão None (bool/str/NaN/0/negativo não contam)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    return v if math.isfinite(v) and v > 0 else None
+
+
 def _map_quote(r: dict) -> dict:
     """Mesmo contrato de `yahoo._map_quote_row` (paridade de payload)."""
     price = r.get("regularMarketPrice")
@@ -204,6 +213,10 @@ def _map_quote(r: dict) -> dict:
         # 261211-psj (2026-12-11): carimbo da cotação (epoch) retido de forma
         # ADITIVA para o frescor; ISO sem fuso/ausente vira None (fail-closed).
         "asOf": frescor.carimbo_epoch(r.get("regularMarketTime")),
+        # Fase 53 D-08: aditivo, nenhuma requisição nova; None = R2 enfileira (fail-closed)
+        "open": _preco_pos(r.get("regularMarketOpen")),
+        "high": _preco_pos(r.get("regularMarketDayHigh")),
+        "low": _preco_pos(r.get("regularMarketDayLow")),
     }
 
 
