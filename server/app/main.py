@@ -59,6 +59,8 @@ from . import curadoria_narrativa  # Fase 30 (Plano 03): camada fina de LLM sobr
 from .options_quant import FAIXA_DIFICIL, FAIXA_SEM_MERCADO, faixa_de_liquidez, historical_volatility, liquidity_score  # quick 260908-ldg: gate de liquidez em três faixas; historical_volatility (Fase 39/D-08): fallback lazy de vol para o piso da curadoria
 from . import marcos_servico  # Fase 50: I/O fino em volta do motor puro de marcos
 from . import skill_ref  # Fase 14 (Plano 03): frase canônica da proposta lastreada por modo
+from . import despertador, frescor, motor_insumos  # Fase 53 (D-06/D-07): gatilhos HTTP só acordam o laço em on
+from .calendario_pregao import CalendarioPregao  # Fase 53 (H-03/H-04): calendário de runtime p/ validar ao salvar
 
 app = FastAPI(title="Boris+ API")
 app.add_middleware(
@@ -3268,6 +3270,8 @@ async def position(ticker: str, body: dict = Body(default={}), scope: Optional[s
         alvo_in = store._marco_num(body.get("alvo")) if "alvo" in body else None
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if motor_insumos.modo() == "on":
+        return _position_on(t, body, stop_in, alvo_in, scope)
     grava_marco = stop_in is not None or alvo_in is not None
     if grava_marco:
         preco_ref, fechamento_em = None, None
@@ -3306,6 +3310,65 @@ async def position(ticker: str, body: dict = Body(default={}), scope: Optional[s
     # agent._run_cycle_inner) só avisa no Diário — nada é vendido.
     _disparar_ciclo_imediato(scope)
     return store.public_state(_conn, user_id=scope)
+
+
+def _position_on(t: str, body: dict, stop_in, alvo_in, scope: Optional[str]) -> dict:
+    """Fase 53 (D-07/H-03/H-04/D-13/R-06/R-08): PUT /api/position em `on`.
+
+    Valida, persiste e acorda o laço — NADA de rede (só cache: peek_*), nada de
+    ciclo em nenhum horário (o ciclo legado busca cotação na rede antes do portão
+    de pregão; o loop decide, e a passada rápida descarta pedido fora do pregão).
+    Síncrona de propósito: sem await, o PUT responde em milissegundos.
+    - geometria impossível -> 400 sem preço (só estrutura e PM), só dos marcos editados;
+    - marco de valor ALTERADO do lado errado contra cotação válida em cache -> 422
+      (R4-LADO-ERRADO); marco reenviado com o valor já gravado nunca é conferido
+      (o modal manda stop e alvo juntos; mesma regra do WR-01 do store);
+    - sem cotação válida -> 200, grava com a marca "não validado" e a referência
+      lida AQUI no servidor (peek_referencia): o corpo nunca alimenta a marca."""
+    pos = next((p for p in store.get(_conn, "positions", user_id=scope) or [] if p.get("t") == t), None) or {}
+    motivo = setups.validar_marcos(stop_in, alvo_in, avg=pos.get("avg"))
+    if motivo:
+        raise HTTPException(400, motivo)
+    agora = frescor.agora_brt()
+    cal = CalendarioPregao()
+    q = None
+    q_lido = False
+    nao_validado: dict = {}
+    validacao: dict = {}
+    for marco, valor in (("stop", stop_in), ("alvo", alvo_in)):
+        if valor is None or valor == pos.get(marco):
+            continue
+        if not q_lido:
+            q, q_lido = candle_provider.peek_quote(t), True
+        r = motor_insumos.validar_ao_salvar(t, marco, valor, pos.get("qty") or 1, q, agora, cal)
+        if r["status"] == "lado_errado":
+            raise HTTPException(422, {"message": r.get("mensagem") or r.get("motivo"),
+                                      "regra": "R4-LADO-ERRADO",
+                                      "sugestao": r.get("sugestao"), "marco": marco})
+        if r["status"] == "nao_validado":
+            ref = candle_provider.peek_referencia(t) or {}
+            nao_validado[marco] = {"precoRefSalvar": ref.get("preco"),
+                                   "fonteRef": ref.get("fonte"), "refEm": ref.get("em")}
+            validacao[marco] = "nao_validado"
+        else:
+            validacao[marco] = "ok"
+    gestao_auto = body["gestaoAuto"] if isinstance(body.get("gestaoAuto"), bool) else None
+    try:
+        store.set_position(_conn, t, stop=body.get("stop"), alvo=body.get("alvo"), has_stop=("stop" in body),
+                           has_alvo=("alvo" in body), user_id=scope, preco_ref=None, gestao_auto=gestao_auto,
+                           manual=True, nao_validado=nao_validado or None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    # D-07 (revisão 4): sem _disparar_ciclo_imediato aqui, em nenhum horário.
+    if scope and not agent_mod.kill_switch_on():
+        despertador.acordar(scope, "imediato")
+    out = store.public_state(_conn, user_id=scope)
+    if validacao:
+        out["validacao"] = validacao
+    if nao_validado:
+        out["aviso"] = ("Marco salvo sem conferir com a cotação atual: não há cotação válida agora. "
+                        "O servidor confere assim que houver uma cotação válida do pregão.")
+    return out
 
 
 @app.post("/api/marcos/{ticker}")
@@ -5676,6 +5739,16 @@ async def _ciclo_com_push(scope: Optional[str], origem: str, push_em_background:
     chamavam `run_cycle_for` sem push: o stop executado com o app aberto no
     iPhone nunca notificava, e o laço não repete o aviso porque a posição já
     foi vendida."""
+    # Fase 53 D-06 (2026-12-14): em `on` e DENTRO do pregão a rota não executa —
+    # só acorda o laço (passada rápida do escopo). Fora do pregão o corpo de hoje
+    # roda: o ramo de mercado fechado de `_run_cycle_inner` é o caminho do
+    # vencimento A3/A4 e nunca vende ação. Kill-switch ligado: nem acorda.
+    from . import pregao as _pregao_ciclo
+    if motor_insumos.modo() == "on" and _pregao_ciclo.in_market_hours():
+        if agent_mod.kill_switch_on():
+            return {"events": [], "executed": 0, "acordado": False, "killSwitch": True}
+        despertador.acordar(scope, origem)
+        return {"events": [], "executed": 0, "acordado": True}
     res = await agent_mod.run_cycle_for(_conn, scope, candle_provider.get_quotes_exclusive, origem=origem,
                                         snapshot_getter=_snapshot_para_trailing,  # F2
                                         option_quotes_getter=options_provider.get_options) or {}  # v2
@@ -5749,7 +5822,14 @@ async def cycle(scope: Optional[str] = Depends(current_scope)):
     res = await _ciclo_com_push(scope, "agendado", push_em_background=True)  # 261209-psh: origem de sempre do foreground
     out = store.public_state(_conn, user_id=scope)
     out["quotes"] = await candle_provider.get_quotes_exclusive([p["t"] for p in positions]) if positions else {}
-    if res.get("mercadoFechado"):  # quick 261013-vai (D2): o portão do motor já avisou no Diário
+    if res.get("killSwitch"):  # Fase 53 D-10: em on o kill-switch não acorda nada; diz a verdade
+        out["acordado"] = False
+        out["mensagem"] = "Kill-switch global ligado: o servidor não está conferindo proteções agora."
+    elif res.get("acordado"):  # Fase 53 D-10: o pedido foi aceito, a execução é do laço
+        out["acordado"] = True
+        out["cicloEmAndamento"] = True
+        out["mensagem"] = "Proteções conferidas pelo servidor em instantes — o resultado aparece no Diário."
+    elif res.get("mercadoFechado"):  # quick 261013-vai (D2): o portão do motor já avisou no Diário
         out["mercadoFechado"] = True
         out["mensagem"] = _frase_ciclo_fechado(scope)
     elif res.get("skipped"):
@@ -5938,8 +6018,12 @@ async def agent_run_now(user: dict = Depends(require_user)):
     asyncio.get_event_loop().create_task(_bg())
     store.push_agent_log(_conn, [{"time": now_str(), "kind": "info",
                                   "text": "Ciclo manual solicitado — rodando em segundo plano; o resultado entra aqui no Diário."}], user_id=uid)
-    return {"ok": True, "iniciado": True,
-            "mensagem": "Ciclo iniciado em segundo plano — acompanhe no Diário do operador."}
+    out = {"ok": True, "iniciado": True,
+           "mensagem": "Ciclo iniciado em segundo plano — acompanhe no Diário do operador."}
+    if motor_insumos.modo() == "on":  # Fase 53 D-10: campos aditivos (o ciclo só acordou o laço)
+        out["acordado"] = True
+        out["cicloEmAndamento"] = True
+    return out
 
 
 @app.get("/api/agent/log")
