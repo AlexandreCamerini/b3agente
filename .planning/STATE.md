@@ -3,8 +3,8 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: Estruturas de opções na carteira
 status: milestone_v2_0_fases_fechadas
-stopped_at: 'Fase 53 PRONTA PARA EXECUTAR (2026-12-13): D-13 inteira confirmada pelo Alex (leitura A, regra fora do laço P, c1-c3, proveniência); classificador de divergência da sombra removido; checker e adversarial sem blocker. Próximo: /clear e /gsd-execute-phase 53 (53-13 já tem SUMMARY). Nada vai ao ar antes do fim do pregão de 14/12.'
-last_updated: 2026-12-13T06:00:00.000Z
+stopped_at: 'Fase 53 EM EXECUÇÃO (2026-12-14): 12/13 planos com código/doc commitados (53-01..53-11 com SUMMARY; 53-13 já fechado). 53-12 PARADO no gate humano (tasks 1-2 commitadas: DECISIONS D-10..D-13, ADR-028 §8, runbook docs/OPERACAO-motor-executor.md, 53-12-PROPOSTA-CLAUDE-MD.md); CLAUDE.md intocado até o aval do Alex; depois executor de continuação aplica as 2 notas e escreve 53-12-SUMMARY. Suíte canônica fora do sandbox PENDENTE (colar saída no 53-11-SUMMARY). Pendências levantadas: pending_orders.py cria posição sem posicaoId (follow-up); marca marcoNaoValidado malformada trava até regravar. Depois: code review, verifier, phase.complete. Nada pushado nem deployado.'
+last_updated: 2026-12-14T21:00:00.000Z
 last_activity: 2026-10-02 -- Fase 46 fechada com ressalvas (phase.complete; checkpoint do iPhone aprovado com ressalvas); Fase 46.1 aberta no ROADMAP. | antes, em 2026-10-01 — Fase 46 em execução — onda 7/7: 46-08 tarefa 1 feita (guardiões transversais), cores da quick 261001-0or revertidas (deddf454, d8ab3b92) e paleta do design v6 reaplicada só no card (fe6dba75, 2c78e563, `cartaoV6Cores.js`); suíte verde; plano de correção 46-09..46-12 (gap closure do UAT no iPhone: G-01..G-06, card fechado) criado e aprovado pelo plan-checker; gap closure em execução: ondas 1-3/3 em código (46-09..46-12 tarefa 1; régua ancorada), suíte canônica verde (3211 pytest); AGUARDANDO checkpoint humano do Alex no iPhone (46-12 tarefa 2: G-01..G-06 + passos do 46-08); depois code review, verificação e phase.complete; checkpoint humano do 46-08 será repetido no 46-12; depois verificação, code review e fechamento da fase
 progress:
   total_phases: 5
