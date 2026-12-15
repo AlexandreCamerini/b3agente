@@ -665,6 +665,12 @@ def _agora_iso() -> str:
     return frescor.agora_brt().isoformat()
 
 
+def novo_posicao_id() -> str:
+    """D-07/R-05: nonce de instância da posição (12 hex). Fonte única para
+    `buy` e para a posição restaurada por `pending_orders` (quick 261214)."""
+    return uuid.uuid4().hex[:12]
+
+
 def _carimbar_e_marcar(p: dict, marco: str, has_marco: bool, mudou: bool, novo,
                        manual: bool, nao_validado) -> None:
     """D-05 + D-13 sobre UM marco ('stop'|'alvo') da posição `p` (em memória;
@@ -1073,7 +1079,7 @@ def buy(conn, t: str, qty: int, price: float, user_id=None, meta=None, origem: s
                # D-07/R-05: nonce de instância (id da Ordem não colide entre
                # vender tudo e recomprar o mesmo ticker). Posição antiga sem
                # posicaoId segue válida.
-               "posicaoId": uuid.uuid4().hex[:12]}
+               "posicaoId": novo_posicao_id()}
         if m_stop is not None:
             pos["stopCriadaEm"] = pos["alvoCriadaEm"] = _agora_iso()
             pos["stopInicial"] = m_stop
