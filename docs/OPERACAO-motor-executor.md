@@ -77,8 +77,10 @@ dinâmico continuam calculados no app, antes do `decidir` (D-05).
 
 | Virada | Data | Troca reinicia sozinha? | Latência troca → processo novo | Assinatura do Alex |
 |---|---|---|---|---|
-| off → sombra | | | | |
+| off → sombra | 2026-12-15 | sim (`processoIniciadoEm` mudou: 01:59:41Z → 02:14:34Z) | ≈ 41 s até o processo novo, ≈ 46 s até responder 200 com `motorModo=sombra`; fora do ar 12,3 s (502 às 02:14:27Z, depois TimeoutError até o 1º 200) | |
 | sombra → on | | | | |
+
+Nota (medição de 2026-12-15, troca real pelo conector do Railway, `set-variables`, projeto bolsIA, produção, serviço b3agente, concluída às 02:13:53Z no máximo; 1º 502 às 02:14:27Z, ≈ 34 s após a troca; 1º 200 do processo novo ~02:14:39Z; tempos contados de 02:13:53Z, ± alguns segundos porque o horário exato da chamada não foi capturado): o script mediu 14,9 s contra um T0 sintético (`--troca-iso` 40 s no futuro), então o número válido é o de ≈ 41 s (processo novo) e ≈ 46 s (200 com `motorModo=sombra`) da troca real; a medição interativa da aba 0 (T0 = Enter minutos antes da troca, 506 s) é inválida; e `lacoVivo=true` no 1º 200 do processo novo vem do heartbeat persistido no kv, não prova que o laço novo já bateu (confirmar nas linhas `motor h01 tick` do log).
 
 ## Leitura da sombra
 
