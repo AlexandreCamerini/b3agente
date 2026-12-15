@@ -339,3 +339,16 @@ usuário regravar o marco (`store.atualizar_marca_nao_validado` devolve False);
 o laço do agente não tem `try/finally` no corpo do tick (guardiões de fonte
 proíbem reindentar), então cancelar no meio do tick deixa o registro do
 despertador velho até o próximo `registrar`.
+
+## "Gerar versão" após o deploy da Fase 53 (2026-12-14) — sem execução, pendente do Alex
+
+Pedido ambíguo ("gerar versao") e sessão autônoma, sem como perguntar. Os três
+esquemas de versão do CLAUDE.md foram avaliados:
+- (2) `BUILD_ID`/`SERVER_BUILD_ID`: JÁ gerado (`F10-20261214-01`, em produção
+  desde 2026-12-15 01:53 UTC, conferido em `/api/health`). Nada a fazer.
+- (1) tag git `vX.Y`: só ao fechar milestone. O milestone v2.0 segue aberto no
+  STATE.md (Fase 53 com itens humanos do `on` pendentes) e a última tag é `v1.9`.
+  Cortar `v2.0` agora seria decidir o fechamento do milestone — NÃO executado.
+- (3) versão pública (`package.json` ×3 + `MARKETING_VERSION`, hoje 2.0.0): cadência
+  do Alex, ligada à App Store — NÃO executado.
+**Resolvido (2026-12-14):** Alex escolheu tag de milestone; `v2.0` cortada localmente em `49d18b73` (anotada). Push da tag é do Alex. Versão pública (3) segue sem execução.
