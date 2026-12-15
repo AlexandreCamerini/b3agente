@@ -109,3 +109,5 @@ Testes: `test_motor_*.py`, `test_marcos_rotas.py`, `test_skill_ref.py` verdes (6
 _Reviewed: 2026-12-14_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: standard_
+
+**Decisão do Alex (2026-12-14):** o teto de 3 retentativas seguidas por escopo na passada rápida (`_MAX_RETENTATIVAS_PASSADA`, acrescentado no fix do WR-04) fica. Resposta literal: "Mantenha o teto".
