@@ -75,7 +75,7 @@ Nenhum achado de defeito de app. Nenhum teste foi afrouxado. `files_modified` do
 
 ## Pendencias
 
-### Suite canonica (fechamento): PENDENTE, orquestrador/Alex
+### Suite canonica (fechamento): RODADA em 2026-12-14 fora do sandbox (Alex, no terminal)
 
 O executor deste plano nao roda a suite canonica (CLAUDE.md, estrategia de execucao, regras 3 e 4; o sandbox tambem nega rede). Comando exato, fora do sandbox, Bash direto, uma vez no fechamento (depois de `npx cap copy ios` se a onda tocou `web/`; esta onda nao tocou):
 
@@ -85,7 +85,17 @@ bash scripts/executar.sh --testes
 
 Colar aqui a saida (passed/failed das duas suites, pytest do backend + `web/tests/*.mjs`, e o codigo de saida). Sem ela a fase NAO fecha (revisao 4, W-i).
 
-Saida: _PENDENTE_
+Saida (2026-12-14, HEAD dabe6f3a, inclui os fixes WR-01..WR-04; rodada pelo Alex no proprio terminal, fora do sandbox):
+
+```
+== Suites do backend ==
+5474 passed, 8 skipped, 3 xfailed, 1296 warnings in 236.78s (0:03:56)
+
+== Suites web ==
+todos [OK] (nenhum [FAIL] na listagem; inclui web/tests/test_motor_campos_servidor.mjs e test_api_parity.mjs)
+```
+
+Codigo de saida nao impresso na saida colada; nenhuma falha em nenhuma das duas suites. Os arquivos lentos no sandbox (test_push_payload, test_fase3_operador, test_agent, test_agente_sem_cotacao, test_opcoes_collar_rota) passaram aqui.
 
 ### Outras pendencias
 
