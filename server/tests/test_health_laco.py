@@ -80,3 +80,43 @@ def test_rota_leitura_falha_dentro_do_pregao_200_e_degradado(monkeypatch):
     client, m = _cliente(monkeypatch)
     d = _health(client, m, monkeypatch, RuntimeError("kv fora"))
     assert d["lacoVivo"] is None and d["heartbeatHaS"] is None and d["degradado"] is True
+
+
+# --- aditivo (UAT 4 da Fase 53): processoIniciadoEm + motorModo ---------------
+
+@pytest.mark.parametrize("env,esperado", [
+    (None, "off"), ("off", "off"), ("sombra", "sombra"), ("on", "on"), ("banana", "off"),
+])
+def test_motor_modo_acompanha_a_env(monkeypatch, env, esperado):
+    fechar_pregao(monkeypatch)
+    if env is None:
+        monkeypatch.delenv("B3_MOTOR_EXECUTOR", raising=False)
+    else:
+        monkeypatch.setenv("B3_MOTOR_EXECUTOR", env)
+    client, m = _cliente(monkeypatch)
+    assert _health(client, m, monkeypatch, VIVO)["motorModo"] == esperado
+
+
+def test_processo_iniciado_em_iso_utc_e_estavel(monkeypatch):
+    from datetime import datetime, timezone
+    fechar_pregao(monkeypatch)
+    client, m = _cliente(monkeypatch)
+    a = _health(client, m, monkeypatch, VIVO)["processoIniciadoEm"]
+    b = _health(client, m, monkeypatch, VIVO)["processoIniciadoEm"]
+    assert a == b
+    dt = datetime.fromisoformat(a)
+    assert dt.tzinfo is not None and dt.utcoffset().total_seconds() == 0
+    assert abs((datetime.now(timezone.utc) - dt).total_seconds()) < 86400
+
+
+def test_motor_modo_falha_nao_derruba_health(monkeypatch):
+    fechar_pregao(monkeypatch)
+    client, m = _cliente(monkeypatch)
+
+    def boom():
+        raise RuntimeError("env corrompida")
+    monkeypatch.setattr(m.motor_insumos, "modo", boom)
+    d = _health(client, m, monkeypatch, VIVO)
+    assert d["motorModo"] is None
+    assert d["ok"] is True and d["build"] == m.SERVER_BUILD_ID and d["lacoVivo"] is True
+    assert d["heartbeatHaS"] == 30 and d["degradado"] is False and "gradeAConfirmar" in d

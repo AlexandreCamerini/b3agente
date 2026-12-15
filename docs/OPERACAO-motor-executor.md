@@ -53,6 +53,13 @@ dinâmico continuam calculados no app, antes do `decidir` (D-05).
    e a latência medida entre a troca e o processo novo no ar (horário da troca ×
    início do processo novo no log de deploy do Railway ou `/api/health`). Sem esse
    registro a virada não acontece (condição (5) do Critério para on).
+   Medição: `GET /api/health` traz `processoIniciadoEm` (ISO UTC, só muda quando o
+   processo reinicia) e `motorModo` (`off|sombra|on`, `null` se a leitura falhar).
+   Rode `scripts/medir-restart-railway.sh <URL_BASE> sombra [troca_ISO] [timeout_s]`
+   ANTES de trocar a env: ele espera `processoIniciadoEm` mudar E `motorModo` igual
+   ao esperado e imprime a linha pronta para a tabela abaixo (sai 1 no timeout).
+   Se `processoIniciadoEm` não mudar, a troca NÃO reinicia sozinha (restart manual).
+   Decisão fechada (2026-12-14, Alex: "deixa público como está"): `/api/health` é público e `motorModo` expõe a configuração do executor a qualquer um; não é segredo, sem restrição a admin nem a `X-Observabilidade-Chave`.
 2. Trocar `B3_MOTOR_EXECUTOR` para `sombra` no Railway e garantir o restart.
 3. Confirmar no log que o modo é `sombra` e que as linhas `motor h01 tick` aparecem
    no pregão.

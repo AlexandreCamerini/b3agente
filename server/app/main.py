@@ -1684,6 +1684,11 @@ SERVER_BUILD_ID = "F10-20261212-01"  # 2026-12-12: deploy só backend. Grade da 
 # SÓ de backend (sem rebuild do front) bumpamos aqui para /api/health rastrear o servidor.
 
 
+# Só muda quando o processo reinicia; serve à medição de latência do restart do
+# UAT 4 (docs/OPERACAO-motor-executor.md, scripts/medir-restart-railway.sh).
+_PROCESSO_INICIADO_EM = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 @app.get("/api/health")
 async def health(scope: Optional[str] = Depends(current_scope)):
     """Healthcheck do Railway: HTTP 200 SEMPRE (um 5xx aqui derruba o deploy).
@@ -1707,9 +1712,14 @@ async def health(scope: Optional[str] = Depends(current_scope)):
     # 2026-12-12 (REGRA-03): aditivo — true quando a grade do dia caiu no
     # envelope seguro por falta de vigência cadastrada (pregao._VIGENCIAS).
     from . import pregao as _pregao  # import local: mesmo padrão de market_status
+    try:
+        motor_modo = motor_insumos.modo()
+    except Exception:  # noqa: BLE001 — health nunca derruba
+        motor_modo = None
     return {"ok": True, "build": SERVER_BUILD_ID, "lacoVivo": laco_vivo,
             "heartbeatHaS": hb_ha_s, "degradado": bool(pregao_aberto and laco_vivo is not True),
-            "gradeAConfirmar": _pregao.grade_a_confirmar_hoje()}
+            "gradeAConfirmar": _pregao.grade_a_confirmar_hoje(),
+            "processoIniciadoEm": _PROCESSO_INICIADO_EM, "motorModo": motor_modo}
 
 
 # ADR-23 (Fase 4) — contrato mínimo de observabilidade publicado para o
