@@ -658,19 +658,20 @@ Plans:
 **Decisões da fase:** `.planning/phases/53-motor-de-decisao-integracao/53-CONTEXT.md`
 **Requirements:** H-01, H-02, H-03, H-04, H-05, H-06, H-07, H-08, D-01, D-02, D-03, D-04, D-05, D-06, D-07, D-08, D-09, D-10, D-11, D-12, D-13 (H-* = decisões do dono em `DECISIONS.md` 2026-12-12; D-* = `53-CONTEXT.md`, D-13 na variante estreita do Gate 53-13 item 4)
 **Plans:** 13 plans (6 ondas; 53-13 é o gate de decisões do Alex antes de qualquer código)
+**Status:** COMPLETA em 2026-12-14 (13/13 planos; 53-VERIFICATION human_needed 21/21 sem gap de código; 53-REVIEW WR-01..WR-04 corrigidos, WR-05 por desenho; suíte canônica fora do sandbox 5474 pytest + .mjs verdes). Fechada pelo Alex; itens humanos para o `on` em `53-HUMAN-UAT.md`. Não publicada.
 
 Plans:
 
-- [ ] 53-13-PLAN.md — GATE: Alex confirma D-10..D-13, H-01 × D-08 (cotação só de cache no tick, resposta explícita), delta inerte do off, abertura da véspera, paridade dos campos só do servidor (resposta explícita) e comportamentos novos de push/aviso, antes da onda 2 (onda 1, checkpoint)
-- [ ] 53-01-PLAN.md — persistência: kv_set(commit=), db.transacao, tabelas execucoes/execucoes_sombra (onda 2)
-- [ ] 53-02-PLAN.md — open/high/low nos mapeadores, peek_quote/peek_referencia sem rede, guardião D-08 (onda 2)
-- [ ] 53-03-PLAN.md — CalendarioPregao (H-05) e motor_insumos: modo(), Cotacao, corte, validar_ao_salvar (onda 2)
-- [ ] 53-04-PLAN.md — golden do off; store: carimbo de vigência, posicaoId, marca não validado, venda_nucleo (onda 2)
-- [ ] 53-05-PLAN.md — executor_estado: ordens, opções (D-09), revalidação D-13, decidir_escopo (onda 3)
-- [ ] 53-06-PLAN.md — executor.aplicar transacional e idempotente, eventos e motivos de push (onda 3)
-- [ ] 53-07-PLAN.md — despertador + rotas em on: acordar (D-06/D-10) e PUT sem rede 400/422/não validado (onda 3)
-- [ ] 53-08-PLAN.md — motor_sombra: comparador rotulado, trilha isolada, medição D-08 (onda 3)
-- [ ] 53-09-PLAN.md — ciclo: ramos off/sombra/on em _run_cycle_inner, ciclo_a1, somente_protecao (onda 4)
-- [ ] 53-10-PLAN.md — scheduler acordável (≤ 5 s, R-09), contas H-01, motorUltimoTick (D-12) (onda 5)
-- [ ] 53-11-PLAN.md — provas: replay T1/T2/T3, escritor único (D-03), R-05, D-09, negativas (onda 6)
-- [ ] 53-12-PLAN.md — docs: DECISIONS D-10..D-13, ADR-028 §8, runbook, nota CLAUDE.md + revisão do Alex (onda 6)
+- [x] 53-13-PLAN.md — GATE: Alex confirma D-10..D-13, H-01 × D-08 (cotação só de cache no tick, resposta explícita), delta inerte do off, abertura da véspera, paridade dos campos só do servidor (resposta explícita) e comportamentos novos de push/aviso, antes da onda 2 (onda 1, checkpoint)
+- [x] 53-01-PLAN.md — persistência: kv_set(commit=), db.transacao, tabelas execucoes/execucoes_sombra (onda 2)
+- [x] 53-02-PLAN.md — open/high/low nos mapeadores, peek_quote/peek_referencia sem rede, guardião D-08 (onda 2)
+- [x] 53-03-PLAN.md — CalendarioPregao (H-05) e motor_insumos: modo(), Cotacao, corte, validar_ao_salvar (onda 2)
+- [x] 53-04-PLAN.md — golden do off; store: carimbo de vigência, posicaoId, marca não validado, venda_nucleo (onda 2)
+- [x] 53-05-PLAN.md — executor_estado: ordens, opções (D-09), revalidação D-13, decidir_escopo (onda 3)
+- [x] 53-06-PLAN.md — executor.aplicar transacional e idempotente, eventos e motivos de push (onda 3)
+- [x] 53-07-PLAN.md — despertador + rotas em on: acordar (D-06/D-10) e PUT sem rede 400/422/não validado (onda 3)
+- [x] 53-08-PLAN.md — motor_sombra: comparador rotulado, trilha isolada, medição D-08 (onda 3)
+- [x] 53-09-PLAN.md — ciclo: ramos off/sombra/on em _run_cycle_inner, ciclo_a1, somente_protecao (onda 4)
+- [x] 53-10-PLAN.md — scheduler acordável (≤ 5 s, R-09), contas H-01, motorUltimoTick (D-12) (onda 5)
+- [x] 53-11-PLAN.md — provas: replay T1/T2/T3, escritor único (D-03), R-05, D-09, negativas (onda 6)
+- [x] 53-12-PLAN.md — docs: DECISIONS D-10..D-13, ADR-028 §8, runbook, nota CLAUDE.md + revisão do Alex (onda 6)
