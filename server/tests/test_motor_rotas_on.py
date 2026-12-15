@@ -277,7 +277,7 @@ def test_put_on_sem_cache_grava_nao_validado(monkeypatch):
 def test_put_on_cache_velho_grava_com_referencia_e_salvo_em(monkeypatch):
     c, m, h, uid, chamadas = _cliente(monkeypatch, relogio=SEXTA_1140)
     _compra(m, uid)
-    _cache_brapi(9.90, SEXTA_1140, idade_s=20 * 60)
+    _cache_brapi(9.90, SEXTA_1140, idade_s=25 * 60)
     r = c.put("/api/position/MGLU3", json={"stop": 9.85}, headers=h)
     assert r.status_code == 200, r.text
     mk = _pos(m, uid)["marcoNaoValidado"]["stop"]
@@ -348,7 +348,7 @@ def test_put_on_reenvio_nao_toca_marca(monkeypatch):
     _compra(m, uid)
     store.set_position(m._conn, "MGLU3", stop=9.85, has_stop=True, user_id=uid, manual=True)
     stop_criada = _pos(m, uid)["stopCriadaEm"]
-    _cache_brapi(9.90, SEXTA_1140, idade_s=20 * 60)
+    _cache_brapi(9.90, SEXTA_1140, idade_s=25 * 60)
     monkeypatch.setattr(motor_insumos, "validar_ao_salvar", _espia)
     r = c.put("/api/position/MGLU3", json={"stop": 9.85, "alvo": 11.0}, headers=h)
     assert r.status_code == 200, r.text

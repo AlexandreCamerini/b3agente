@@ -145,13 +145,13 @@ def test_d09_call_vendida_aberta_nada_vende_e_avisa_lastro(monkeypatch, strike):
 
 # ===================================================================== D-13 estreita (MGLU3)
 def cenario_mglu3(monkeypatch, ref):
-    """MGLU3 04/12 (sexta): PUT de stop 9,85 as 11:40 com cache velho (20 min) -> marca pendente."""
+    """MGLU3 04/12 (sexta): PUT de stop 9,85 as 11:40 com cache velho (25 min; era 20 até o limite subir p/ 1200 s em 2026-12-15) -> marca pendente."""
     inst = datetime(2026, 12, 4, 11, 40, tzinfo=BRT)
     c, m, h, uid = cliente_real(monkeypatch, inst)
     comprar(m, uid, "MGLU3", 3000, 10.50)
     brapi._quote_cache.clear()
     if ref is not None:
-        _cache_brapi(ref, inst, idade_s=20 * 60, t="MGLU3")
+        _cache_brapi(ref, inst, idade_s=25 * 60, t="MGLU3")
     r = put(c, h, "MGLU3", stop=STOP_MGLU)
     assert r.status_code == 200, r.text
     mk = marca_stop(m, uid, "MGLU3")
@@ -236,7 +236,7 @@ def test_vii_stop_armado_reenvio_e_cache_velho_executa_pela_r3(monkeypatch):
     i2 = datetime(2026, 12, 4, 11, 40, tzinfo=BRT)
     fixar_instante(monkeypatch, i2)
     brapi._quote_cache.clear()
-    _cache_brapi(9.90, i2, idade_s=20 * 60, t="MGLU3")               # cache velho (asOf 11:20)
+    _cache_brapi(9.90, i2, idade_s=25 * 60, t="MGLU3")               # cache velho (asOf 11:15)
     r = put(c, h, "MGLU3", stop=STOP_MGLU, alvo=12.0)               # reenvio do stop + alvo novo
     assert r.status_code == 200, r.text
     assert marca_stop(m, uid, "MGLU3") is None, "o reenvio do stop intocado nao cria marca"
@@ -254,7 +254,7 @@ def test_vii_stop_armado_reenvio_e_cache_velho_executa_pela_r3(monkeypatch):
 
 
 def test_iv_put_acorda_passada_rapida_com_cotacao_fresca_nao_vende_e_avisa_uma_vez(monkeypatch):
-    c, h, m, uid = cenario_mglu3(monkeypatch, 9.90)          # PUT 11:40, cache de 20 min (acima de max_idade)
+    c, h, m, uid = cenario_mglu3(monkeypatch, 9.90)          # PUT 11:40, cache de 25 min (acima de max_idade)
     resultados = []
     original = agent.run_cycle_for
 

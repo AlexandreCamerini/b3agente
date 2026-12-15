@@ -1,6 +1,6 @@
 """Frescor da cotação (quick 261211-psj, 2026-12-11): módulo puro."""
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -45,8 +45,28 @@ def test_pre_abertura_mesmo_dia():
 
 
 def test_atrasada():
-    r = frescor.avaliar(_ep(2026, 12, 11, 10, 0), datetime(2026, 12, 11, 10, 16, 1, tzinfo=BRT))
-    assert r["ok"] is False and r["motivo"] == "cotacao_atrasada" and r["idadeS"] == 961
+    # REVERSÃO DELIBERADA (2026-12-15, Alex): o limite subiu de 900 para 1200 s
+    # (atraso nominal 15 min + 5 min); este guardião usava 961 s. Agora 1201 s.
+    r = frescor.avaliar(_ep(2026, 12, 11, 10, 0), datetime(2026, 12, 11, 10, 20, 1, tzinfo=BRT))
+    assert r["ok"] is False and r["motivo"] == "cotacao_atrasada" and r["idadeS"] == 1201
+
+
+def test_yahoo_atraso_nominal_passa():
+    # Medição de produção 15/12: Yahoo chega com 900–925 s.
+    for seg in (900, 905, 925, 1199, 1200):
+        r = frescor.avaliar(_ep(2026, 12, 15, 10, 0), datetime(2026, 12, 15, 10, 0, tzinfo=BRT) + timedelta(seconds=seg))
+        assert r["ok"] is True and r["idadeS"] == seg, seg
+    r = frescor.avaliar(_ep(2026, 12, 15, 10, 0), datetime(2026, 12, 15, 10, 0, 1, tzinfo=BRT) + timedelta(seconds=1200))
+    assert r["ok"] is False and r["motivo"] == "cotacao_atrasada"
+
+
+def test_brapi_congelado_continua_barrado():
+    r = frescor.avaliar(_ep(2026, 12, 15, 10, 54, 30), datetime(2026, 12, 15, 10, 54, 30, tzinfo=BRT) + timedelta(seconds=2512))
+    assert r["ok"] is False and r["motivo"] == "cotacao_atrasada" and r["idadeS"] == 2512
+
+
+def test_limite_padrao_e_soma_das_constantes():
+    assert frescor.MAX_IDADE_PADRAO_S == frescor.ATRASO_NOMINAL_S + frescor.TOLERANCIA_S == 1200
 
 
 def test_fresca():
@@ -75,12 +95,13 @@ def test_agora_sem_fuso_e_brt():
 
 def test_max_idade_env(monkeypatch):
     monkeypatch.delenv("B3_MOTOR_MAX_IDADE_COTACAO_S", raising=False)
-    assert frescor.max_idade_s() == 900
+    # REVERSÃO DELIBERADA (2026-12-15): default 900 -> 1200 (ver docstring de frescor.py).
+    assert frescor.max_idade_s() == 1200
     monkeypatch.setenv("B3_MOTOR_MAX_IDADE_COTACAO_S", "60")
     assert frescor.max_idade_s() == 60
     for v in ("0", "-5", "abc"):
         monkeypatch.setenv("B3_MOTOR_MAX_IDADE_COTACAO_S", v)
-        assert frescor.max_idade_s() == 900
+        assert frescor.max_idade_s() == 1200
 
 
 def test_parametro_max_idade():
@@ -129,5 +150,5 @@ def test_avaliar_nunca_levanta_com_carimbo_absurdo():
 
 
 def test_frase_atrasada_arredonda_idade_para_cima():
-    t = frescor.frase({"motivo": "cotacao_atrasada", "idadeS": 915, "maxIdadeS": 900}, "yahoo")
-    assert "16 min" in t and "15 min" in t and "tem 15 min" not in t
+    t = frescor.frase({"motivo": "cotacao_atrasada", "idadeS": 1215, "maxIdadeS": 1200}, "yahoo")
+    assert "21 min" in t and "20 min" in t and "tem 20 min" not in t

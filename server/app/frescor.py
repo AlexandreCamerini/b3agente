@@ -18,9 +18,20 @@ Regras de `avaliar`, em ordem:
 
 Carimbo no FUTURO (relógio torto) conta como idade 0, sem motivo novo.
 
-`B3_MOTOR_MAX_IDADE_COTACAO_S` (default 900) é lida ao vivo: válvula de
-emergência sem deploy, porque o atraso real da brapi gratuita nunca foi medido
-em pregão (ADR-008).
+`B3_MOTOR_MAX_IDADE_COTACAO_S` (default 1200) é lida ao vivo: válvula de
+emergência sem deploy.
+
+LIMITE = ATRASO NOMINAL + TOLERÂNCIA (decisão do Alex, 2026-12-15: "com a
+arquitetura atual a cotação sempre estará atrasada, temos que mudar").
+Medição em produção, 15/12 10:39–11:56 BRT (logs Railway): TODAS as cotações
+do Yahoo chegam com idadeS entre 900 e 925 s (asOf ≈ agora − 15 min, o atraso
+nominal da B3 em dado gratuito). Com limite 900 o motor barrava tudo
+(`cotacao_atrasada`, `atrasadas=N`, `executadas=0` o dia inteiro) e stop/alvo
+nunca executavam. O atraso nominal (15 min) é declarado ao usuário como "dados
+atrasados 15 min" (princípio 3 do CLAUDE.md); fonte PARADA é outro caso: brapi
+com asOf congelado (PETR4 asOf 10:54:30, idadeS crescendo até 2821 s) continua
+barrada, pois passa de 1200 s. As regras 1 e 2 (sem_carimbo, fora do pregão
+corrente) ficam intactas: o incidente RENT3 não reabre.
 
 `B3_DEV_MERCADO_ABERTO` (só dev/staging, nunca produção) força
 `in_market_hours` verdadeiro fora do horário real; com ela o carimbo real da
@@ -37,7 +48,9 @@ from datetime import datetime, timezone
 
 from . import pregao
 
-MAX_IDADE_PADRAO_S = 900
+ATRASO_NOMINAL_S = 900   # 15 min: atraso nominal da B3 em dado gratuito
+TOLERANCIA_S = 300       # folga p/ jitter de coleta; acima disso é fonte parada
+MAX_IDADE_PADRAO_S = ATRASO_NOMINAL_S + TOLERANCIA_S
 
 
 def _epoch_plausivel(n):
@@ -78,7 +91,7 @@ def carimbo_epoch(v):
 
 
 def max_idade_s() -> int:
-    """Limite de idade, lido ao vivo da env. Ausente/inválido/<=0 -> 900."""
+    """Limite de idade, lido ao vivo da env. Ausente/inválido/<=0 -> MAX_IDADE_PADRAO_S (1200)."""
     try:
         n = int((os.environ.get("B3_MOTOR_MAX_IDADE_COTACAO_S") or "").strip())
     except ValueError:
