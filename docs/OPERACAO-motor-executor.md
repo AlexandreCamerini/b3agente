@@ -369,7 +369,10 @@ marca atrasada de execuções tardias estão em `DECISIONS.md` (D-12).
   `posicaoId`/marcos/carimbo: em `on` essa posição não tem Ordem até o usuário gravar
   um marco por `store.set_position`; recompra no mesmo dia por esse caminho não ganha
   nonce novo e a chave R8 pode coincidir com a de uma venda anterior do mesmo ticker.
-  Não corrigido na Fase 53; plano próprio.
+  Não corrigido na Fase 53; plano próprio. **Corrigido no quick 261214-pid
+  (2026-12-14):** o trecho era `_restaurar_posicao` (venda pendente total); a
+  posição volta com o mesmo `posicaoId` e, no cancelamento, com marcos e carimbos
+  originais. Compra pendente já nascia via `store.buy`.
 - **Laço do agente:** o corpo do tick não tem `try/finally` (os guardiões de fonte
   proíbem reindentar); cancelar no meio do tick deixa o registro do despertador
   velho até o próximo `registrar`. Efeito prático só em shutdown.
