@@ -27,6 +27,7 @@ pendente" — não existe campo `status` gravado na lista (fonte única de
 verdade). O texto "pendente" só é derivado na borda (rota/UI) que expõe a
 lista ao cliente.
 """
+import copy
 import inspect
 import secrets
 
@@ -165,7 +166,13 @@ def criar_venda(conn, user_id, t: str, qty: int) -> dict:
             raise PosicaoInsuficiente(
                 f"Posição insuficiente em {t}: disponível {disponivel}, pedido {qty}.")
         avg = pos["avg"]
+        reservada = None
         if qty >= pos["qty"]:
+            # quick 261214: a venda total TIRA a posição de `positions`; guarda
+            # a identidade dela para o cancelamento/execução devolverem a MESMA
+            # instância (posicaoId), em vez de uma posição anônima ('legado'
+            # na chave R8 de executor_estado.ordem_id).
+            reservada = copy.deepcopy(pos)
             positions = [p for p in positions if p["t"] != t]
         else:
             pos["qty"] = pos["qty"] - qty  # parcial: avg preservado, igual store.sell
@@ -183,6 +190,8 @@ def criar_venda(conn, user_id, t: str, qty: int) -> dict:
             "ultimaTentativaEm": None,
             "ultimoErro": None,
         }
+        if reservada is not None:
+            registro["posicaoReservada"] = reservada
         lista = _ler(conn, user_id=user_id)
         lista.append(registro)
         db.kv_set(conn, "positions", positions, user_id=user_id)
@@ -190,11 +199,23 @@ def criar_venda(conn, user_id, t: str, qty: int) -> dict:
         return dict(registro)
 
 
-def _restaurar_posicao(conn, user_id, t: str, qty: int, avg: float) -> None:
+def _restaurar_posicao(conn, user_id, t: str, qty: int, avg: float, reservada=None,
+                       completa: bool = False) -> None:
     """Inverso exato da reserva de `criar_venda`: devolve `qty` à posição em
     `t`, reponderando `avg` pela MESMA fórmula de `store.buy` se já existir
     posição no ticker (ex.: usuário recomprou enquanto a venda estava
-    pendente). NÃO toca em `cash` nem `history` — quem chama decide isso."""
+    pendente). NÃO toca em `cash` nem `history` — quem chama decide isso.
+
+    quick 261214: sem posição no ticker, a restaurada volta com a identidade
+    da reservada (`posicaoId` de `criar_venda`, venda total) ou, em registro
+    antigo sem ela, com nonce novo de `store.novo_posicao_id` — nunca anônima.
+    `completa=True` (CANCELAMENTO, decisão do Alex 2026-12-14): devolve a
+    posição reservada inteira — marcos, carimbos ORIGINAIS (D-05: o valor não
+    mudou, a chave R8 é a da mesma instância), marca D-13, abertaEm, setup —
+    porque cancelar desfaz a reserva e a posição nunca deixou de existir.
+    Muda o off de propósito: antes o cancelamento apagava stop/alvo calado.
+    Na EXECUÇÃO (restaura → store.sell) fica `completa=False`: só a
+    identidade, para o histórico da venda no off seguir o de antes."""
     positions = store.get(conn, "positions", user_id=user_id)
     existing = next((p for p in positions if p["t"] == t), None)
     if existing:
@@ -202,8 +223,17 @@ def _restaurar_posicao(conn, user_id, t: str, qty: int, avg: float) -> None:
         existing["avg"] = round((existing["avg"] * existing["qty"] + avg * qty) / total, 2)
         existing["qty"] = total
     else:
+        pid = (reservada or {}).get("posicaoId") if isinstance(reservada, dict) else None
+        if completa and isinstance(reservada, dict):
+            pos = copy.deepcopy(reservada)
+            pos["t"], pos["qty"], pos["avg"] = t, qty, round(avg, 2)
+            pos["posicaoId"] = pid or store.novo_posicao_id()
+            positions.append(pos)
+            db.kv_set(conn, "positions", positions, user_id=user_id)
+            return
         positions.append({"t": t, "qty": qty, "avg": round(avg, 2), "stop": None, "alvo": None,
-                           "abertaEm": store.now_str()})
+                          "abertaEm": store.now_str(),
+                          "posicaoId": pid or store.novo_posicao_id()})
     db.kv_set(conn, "positions", positions, user_id=user_id)
 
 
@@ -222,7 +252,8 @@ def cancelar(conn, user_id, order_id: str) -> dict:
             cash = store.get(conn, "cash", user_id=user_id)
             db.kv_set(conn, "cash", round(cash + (registro.get("caixaReservado") or 0), 2), user_id=user_id)
         else:
-            _restaurar_posicao(conn, user_id, registro["t"], registro["qty"], registro["avgReservado"])
+            _restaurar_posicao(conn, user_id, registro["t"], registro["qty"], registro["avgReservado"],
+                               reservada=registro.get("posicaoReservada"), completa=True)
         _gravar(conn, user_id, lista)
         return dict(registro)
 
@@ -387,7 +418,8 @@ async def executar_pendentes(conn, user_id, price_getter, agora=None) -> list:
                 else:  # VENDA
                     atual = [o for o in atual if o.get("id") != order_id]
                     _gravar(conn, user_id, atual)
-                    _restaurar_posicao(conn, user_id, t, alvo["qty"], alvo["avgReservado"])
+                    _restaurar_posicao(conn, user_id, t, alvo["qty"], alvo["avgReservado"],
+                                       reservada=alvo.get("posicaoReservada"))
                     store.sell(conn, t, preco, user_id=user_id, qty=alvo["qty"], origem="pendente")
                     eventos.append({
                         "time": store.now_str(), "kind": "buy", "tag": "pendente-executada", "t": t,
