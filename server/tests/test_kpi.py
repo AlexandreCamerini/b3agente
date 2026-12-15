@@ -169,3 +169,24 @@ def test_parse_rich_normaliza_corpo_com_dialeto_estranho():
     assert "***" not in md and "__" not in md and "](" not in md
     assert "**forte**" in md and "suporte" in md and "**10,00**" in md
     assert "> risco" not in md and "risco de reversão" in md
+
+
+def test_json_truncado_nao_vaza_cru_e_aproveita_o_que_veio():
+    """Resposta cortada no meio (max_tokens): o app despejava o JSON na tela."""
+    raw = (
+        '{\n"direcao": "Baixa",\n"conviccao": "Médio",\n"qualidade": "Regular",\n'
+        '"recomendacao": "Aguardar",\n"resumo": "PETR3 em baixa.",\n'
+        '"confirmacoes": [\n"Tendência baixa: preço abaixo da EMA9",\n"Volatilidade em expan'
+    )
+    r = parse_rich(raw)
+    assert r["kpis"]["direcao"] == "Baixa"
+    assert r["detail"]["resumo"] == "PETR3 em baixa."
+    assert "Tendência baixa" in r["markdown"]
+    assert "{" not in r["markdown"] and '"direcao"' not in r["markdown"]
+    assert "{" not in r["text"]
+
+
+def test_json_irrecuperavel_mostra_aviso_e_nao_o_json():
+    r = parse_rich('{"direcao": ')
+    assert "{" not in r["markdown"] and "{" not in r["text"]
+    assert "incompleta" in r["markdown"]

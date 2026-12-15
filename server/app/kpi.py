@@ -139,6 +139,50 @@ def _first_json(raw: str):
     return None, -1, -1
 
 
+def _salvar_json_truncado(raw: str):
+    """Resposta da IA cortada no meio (max_tokens, timeout) deixa o objeto sem
+    fechar — `_first_json` devolve None e o app despejava o JSON cru na tela.
+    Fecha string/colchetes abertos e, se ainda falhar, recua até a última vírgula
+    fora de string. Devolve dict ou None. Nunca inventa campo: só aproveita o
+    que a IA de fato escreveu antes do corte."""
+    start = raw.find("{")
+    if start == -1:
+        return None
+    src = raw[start:]
+    stack, in_str, esc, cortes = [], False, False, []
+    for i, ch in enumerate(src):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+        elif ch == "," and stack:
+            cortes.append((i, "".join(reversed(stack))))
+    candidatos = []
+    fim = ('"' if in_str else "") + "".join(reversed(stack))
+    candidatos.append(src.rstrip().rstrip(",") + fim)
+    for i, fechos in reversed(cortes[-6:]):
+        candidatos.append(src[:i] + fechos)
+    for c in candidatos:
+        try:
+            obj = _loads_tolerante(c)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(obj, dict) and obj:
+            return obj
+    return None
+
+
 def _num(v) -> Optional[float]:
     if isinstance(v, (int, float)):
         return round(float(v), 2)
@@ -268,6 +312,11 @@ def parse_rich(raw: str) -> dict:
     O campo `markdown` nunca vem vazio — o cliente renderiza esse corpo."""
     raw = raw or ""
     obj, s, e = _first_json(raw)
+    truncada = False
+    if obj is None and raw.lstrip().lstrip("`").lstrip("json").lstrip().startswith("{"):
+        obj = _salvar_json_truncado(raw)
+        truncada = True
+        s, e = 0, len(raw)  # o JSON cru nunca vai para a tela
     kpis = normalize_kpis(obj) if obj else None
     detail = {"resumo": "", "confirmacoes": [], "invalidacoes": [], "cuidados": [], "fatos": []}
     proposal = {"stop": None, "alvo": None}
@@ -289,12 +338,15 @@ def parse_rich(raw: str) -> dict:
         corpo = re.sub(r"\n?```$", "", corpo).strip()
         text = (raw[:s] + raw[e:])
     text = text.replace("```json", "").replace("```", "").strip()
+    if truncada:
+        text = ""  # nunca devolver JSON cortado como se fosse texto de análise
     # corpo final (markdown), sempre nao-vazio. Normalizado ao subconjunto que o
     # front renderiza — blindagem model-agnostic contra a troca de LLM (cada
     # modelo formata diferente); cobre corpo, síntese e texto bruto.
     markdown = normalize_markdown(
         corpo or _synth_markdown(detail) or text
-    ) or "_A IA não retornou um corpo de análise legível._"
+    ) or ("_A resposta da IA veio incompleta. Gere a análise novamente._" if truncada
+          else "_A IA não retornou um corpo de análise legível._")
     return {"kpis": kpis, "detail": detail, "proposal": proposal, "markdown": markdown, "text": text}
 
 
