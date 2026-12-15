@@ -55,10 +55,21 @@ dinâmico continuam calculados no app, antes do `decidir` (D-05).
    registro a virada não acontece (condição (5) do Critério para on).
    Medição: `GET /api/health` traz `processoIniciadoEm` (ISO UTC, só muda quando o
    processo reinicia) e `motorModo` (`off|sombra|on`, `null` se a leitura falhar).
-   Rode `scripts/medir-restart-railway.sh <URL_BASE> sombra [troca_ISO] [timeout_s]`
-   ANTES de trocar a env: ele espera `processoIniciadoEm` mudar E `motorModo` igual
-   ao esperado e imprime a linha pronta para a tabela abaixo (sai 1 no timeout).
-   Se `processoIniciadoEm` não mudar, a troca NÃO reinicia sozinha (restart manual).
+   Rode `python3 scripts/medir_restart_railway.py --url <URL_BASE> --esperado <modo>
+   [--saida arquivo.json]` ANTES de trocar a env (só lê `/api/health`; stdlib pura).
+   Ele guarda a base e mede, a partir de T0 (instante da troca), a primeira falha, o
+   processo novo (`processoIniciadoEm` mudou), `motorModo` esperado, `lacoVivo` e a
+   indisponibilidade somada. Três modos de T0:
+   - interativo (padrão): o script pede Enter NO INSTANTE em que você aplica a troca;
+   - `--troca-iso 2026-12-15T09:58:30Z`: você já trocou e informa o horário (UTC);
+   - `--cmd-troca '<comando>'`: o script dispara o SEU comando e conta T0 antes dele.
+     É mutação de produção: só com ordem explícita do Alex.
+   Saídas: 0 = medido (imprime a linha pronta para a tabela abaixo, falta a assinatura
+   do Alex); 1 = timeout sem processo novo/modo esperado (a troca NÃO reiniciou o
+   serviço sozinha, restart manual); 2 = pré-condição (health inacessível, build sem
+   `processoIniciadoEm`, argumento inválido); 3 = anomalia (o processo reiniciou com
+   `motorModo` != esperado: a env não foi aplicada). `--autoteste` valida o script
+   contra um servidor falso local.
    Decisão fechada (2026-12-14, Alex: "deixa público como está"): `/api/health` é público e `motorModo` expõe a configuração do executor a qualquer um; não é segredo, sem restrição a admin nem a `X-Observabilidade-Chave`.
 2. Trocar `B3_MOTOR_EXECUTOR` para `sombra` no Railway e garantir o restart.
 3. Confirmar no log que o modo é `sombra` e que as linhas `motor h01 tick` aparecem
