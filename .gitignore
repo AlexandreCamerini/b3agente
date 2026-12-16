@@ -61,6 +61,11 @@ ESPEC-Modo-Estudo-Ensino-otimizado.md
 # senão o executor de uma fase falha silenciosamente ao não achá-las.
 !.claude/skills/
 
+# EXCEÇÃO: subagentes de projeto (judge-opcoes, D-01 do backlog 2026-12-10) são
+# gate de revisão do time — o plano das ondas manda rodá-los em worktree
+# isolado, que só materializa arquivo rastreado. Mesmo motivo das skills.
+!.claude/agents/
+
 # saídas das medições pontuais do Yahoo (scripts/medir-yahoo-*) — evidência
 # fica em docs/ quando vale guardar; o resto é rascunho de execução.
 medicao-railway-*.txt
