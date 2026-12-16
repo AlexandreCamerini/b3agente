@@ -484,10 +484,18 @@ def test_exclusive_brapi_sucesso_debita_e_marca_source(monkeypatch):
     monkeypatch.setattr(bb, "pode_gastar", lambda fatia, now=None: True)
     debitos = []
     monkeypatch.setattr(bb, "debita", lambda fatia, n=1, now=None: debitos.append(fatia))
+    # Reversão deliberada (2026-12-16, c1c4cdc5): só a FIXTURE mudou (carimbo
+    # fresco + relógio fixo); asserções intactas. Brapi sem carimbo agora reprova
+    # o frescor e desce ao Yahoo (rede real fora do sandbox → falha order-dependent).
+    from datetime import datetime
+    from app import frescor, pregao
+    monkeypatch.setattr(frescor, "agora_brt",
+                        lambda: datetime(2026, 12, 16, 10, 35, tzinfo=pregao.BRT))
 
     async def fake_fetch(symbol, params):
         return {"results": [{"symbol": symbol, "regularMarketPrice": 42.0,
-                             "regularMarketPreviousClose": 41.0, "currency": "BRL"}]}
+                             "regularMarketPreviousClose": 41.0, "currency": "BRL",
+                             "regularMarketTime": "2026-12-16T13:30:00.000Z"}]}
     monkeypatch.setattr(brapi, "_fetch_json", fake_fetch)
     try:
         out = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))
