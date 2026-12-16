@@ -1,0 +1,80 @@
+# A-06 (backlog 2026-12-10, Onda 1 do plano): CI mínimo do Boris+.
+#
+# Até aqui o repo não tinha CI nenhum, e isso é o que permitia mesclar com a
+# suíte vermelha. Este workflow roda a SUÍTE CANÔNICA (`bash executar.sh
+# --testes`: pytest do backend + web/tests/*.mjs, ver CLAUDE.md "Validação
+# obrigatória") e o `vite build` do front em todo PR e em push na main e na
+# staging. Ele só LÊ o repo: não publica, não faz deploy, não usa segredo.
+#
+# - Python 3.12 = server/.python-version (o que o Railpack usa em produção).
+# - pytest-timeout entra só aqui (não em requirements.txt): parte da suíte
+#   ainda fala com rede real (Yahoo) e, sem limite por teste, um teste preso
+#   segura o job até o timeout global. Ver docs no PR do A-06.
+name: testes
+
+on:
+  pull_request:
+  push:
+    branches: [main, staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: suíte canônica (backend + web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # Limite por teste: um teste preso em rede falha sozinho, não trava o job.
+      PYTEST_ADDOPTS: "--timeout=120 -p no:cacheprovider -rfE --durations=15"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: server/.python-version
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: dependências do backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r server/requirements.txt pytest-timeout
+
+      - name: dependências do web
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: suíte canônica (bash executar.sh --testes)
+        run: bash executar.sh --testes
+
+  build-web:
+    name: vite build (web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: npm ci
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: vite build
+        working-directory: web
+        run: npx vite build
