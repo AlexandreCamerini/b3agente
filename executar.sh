@@ -23,7 +23,8 @@ if [ "${1:-}" = "--testes" ]; then
   RC=0
   for t in web/tests/*.mjs; do
     [ -e "$t" ] || continue
-    if (cd web && node "${t#web/}" >/dev/null 2>&1); then printf "  \033[32m[OK]\033[0m %s\n" "$t"; else printf "  \033[31m[X]\033[0m %s\n" "$t"; RC=1; fi
+    # A-06: a saída do teste que falhou aparece (no CI não há como reabrir o terminal).
+    if OUT="$(cd web && node "${t#web/}" 2>&1)"; then printf "  \033[32m[OK]\033[0m %s\n" "$t"; else printf "  \033[31m[X]\033[0m %s\n" "$t"; printf '%s\n' "$OUT" | tail -15 | sed 's/^/      /'; RC=1; fi
   done
   exit "$RC"
 fi
