@@ -116,3 +116,66 @@ def test_veredito_ok_com_carimbo_do_pregao(monkeypatch, _brapi_ok):
     _fake_brapi(monkeypatch, "2026-12-11T13:02:00.000Z")  # 10:02 BRT, agora 10:05
     out = asyncio.run(cp.get_quotes_exclusive(["RENT3"], source="brapi"))
     assert out["RENT3"]["frescor"]["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-16: brapi com carimbo velho (sem falhar) aciona o backup Yahoo
+# ---------------------------------------------------------------------------
+def _agora_1035(monkeypatch):
+    # a suíte desliga o backup Yahoo por padrão (conftest autouse): liga aqui
+    monkeypatch.setenv("B3_AGENT_FALLBACK_YAHOO", "1")
+    monkeypatch.setattr(frescor, "agora_brt",
+                        lambda: datetime(2026, 12, 16, 10, 35, tzinfo=BRT))
+
+
+def _yahoo_fake(monkeypatch, as_of, chamadas):
+    async def fake_get_quotes(tickers):
+        chamadas.append(list(tickers))
+        if as_of == "falha":
+            raise RuntimeError("yahoo fora")
+        return {t: {"t": t, "price": 40.0, "asOf": as_of, "currency": "BRL"}
+                for t in tickers}
+    monkeypatch.setattr(yahoo, "get_quotes", fake_get_quotes)
+
+
+def test_brapi_velha_yahoo_fresco_usa_yahoo(monkeypatch, _brapi_ok):
+    _agora_1035(monkeypatch)
+    _fake_brapi(monkeypatch, "2026-12-15T21:00:00.000Z")  # 15/12 18:00 BRT
+    ch = []
+    _yahoo_fake(monkeypatch, 1797428100 - 600, ch)        # ~10:25 BRT de 16/12
+    out = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))
+    q = out["PETR4"]
+    assert ch == [["PETR4"]]
+    assert q["source"] == "yahoo" and q["fallback"] is True
+    assert q["motivoBrapi"] == "asof_velho"
+    assert q["frescor"]["ok"] is True
+
+
+def test_brapi_velha_yahoo_velho_ou_falho_continua_barrado(monkeypatch, _brapi_ok):
+    _agora_1035(monkeypatch)
+    for as_of in (None, 1797000000, "falha"):   # sem asOf, mais velho, exceção
+        brapi.reset_quote_cache()
+        _fake_brapi(monkeypatch, "2026-12-15T21:00:00.000Z")
+        _yahoo_fake(monkeypatch, as_of, [])
+        q = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))["PETR4"]
+        assert q["source"] == "brapi" and not q.get("fallback")
+        assert q["frescor"]["ok"] is False
+
+
+def test_brapi_fresca_nao_chama_yahoo(monkeypatch, _brapi_ok):
+    _agora_1035(monkeypatch)
+    _fake_brapi(monkeypatch, "2026-12-16T13:30:00.000Z")  # 10:30 BRT, fresca
+    ch = []
+    _yahoo_fake(monkeypatch, 1, ch)
+    q = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))["PETR4"]
+    assert ch == [] and q["source"] == "brapi" and q["frescor"]["ok"] is True
+
+
+def test_brapi_velha_respeita_fallback_desligado(monkeypatch, _brapi_ok):
+    _agora_1035(monkeypatch)
+    monkeypatch.setenv("B3_AGENT_FALLBACK_YAHOO", "0")   # DEPOIS do helper que liga
+    _fake_brapi(monkeypatch, "2026-12-15T21:00:00.000Z")
+    ch = []
+    _yahoo_fake(monkeypatch, 1797428100, ch)
+    q = asyncio.run(cp.get_quotes_exclusive(["PETR4"], source="brapi"))["PETR4"]
+    assert ch == [] and q["source"] == "brapi" and q["frescor"]["ok"] is False

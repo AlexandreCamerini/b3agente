@@ -610,6 +610,7 @@ MOTIVOS_SEM_COTACAO = {
     "orcamento": "orçamento diário da brapi esgotado",
     "http": "brapi indisponível (erro HTTP/rede)",
     "yahoo_falhou": "backup Yahoo também sem cotação",
+    "asof_velho": "brapi devolveu cotação com carimbo velho (frescor reprovado)",
 }
 
 
@@ -660,6 +661,31 @@ def _motivo_de(e: Exception) -> str:
     return getattr(e, "motivo", None) or "http"
 
 
+def _brapi_velhas(out: dict) -> list:
+    """Fase 53 (2026-12-16): tickers servidos pela brapi SEM falhar, mas com
+    frescor reprovado (PETR4/ITUB4 às 10:35 com asOf = fechamento de 15/12).
+    Eles também descem ao backup Yahoo, no MESMO lote dos que a brapi não serviu."""
+    agora = frescor.agora_brt()
+    return [t for t, q in out.items()
+            if isinstance(q, dict) and q.get("price") is not None
+            and q.get("source") == "brapi"
+            and frescor.avaliar(q.get("asOf"), agora).get("ok") is False]
+
+
+def _aplica_yahoo_nas_velhas(out: dict, velhas: list, got: dict) -> None:
+    """Yahoo vence só com asOf numérico ESTRITAMENTE mais recente (empate ou sem
+    asOf = brapi, ADR-008, como em `peek_quote`). Yahoo falhou/sem preço/sem
+    asOf melhor = mantém a brapi (que o R1 barra) — nunca inventa valor
+    (princípio 4). Sem orçamento brapi extra. Muta `out` in-place."""
+    for t in velhas:
+        y = got.get(t)
+        if not (isinstance(y, dict) and y.get("price") is not None):
+            continue
+        ay, ab = _as_of_num(y), _as_of_num(out[t])
+        if ay is not None and (ab is None or ay > ab):
+            out[t] = {**y, "source": "yahoo", "fallback": True, "motivoBrapi": "asof_velho"}
+
+
 async def _get_quotes_exclusive_bruto(tickers: list, source: Optional[str] = None) -> dict:
     """Cotações do CICLO DO AGENTE (nome mantido: chamado por `main.py` e pelo
     laço). `source` explícito é só para teste; em produção vem de
@@ -683,7 +709,8 @@ async def _get_quotes_exclusive_bruto(tickers: list, source: Optional[str] = Non
             out[t] = await _quote_brapi_or_raise(t)
         except Exception as e:  # noqa: BLE001 — vira backup ou marcador, nunca derruba o lote
             faltam[t] = (_motivo_de(e), str(e)[:160])
-    if not faltam:
+    velhas = _brapi_velhas(out) if agent_fallback_ligado() else []
+    if not faltam and not velhas:
         return out
     if not agent_fallback_ligado():
         for t, (mot, msg) in faltam.items():
@@ -693,9 +720,10 @@ async def _get_quotes_exclusive_bruto(tickers: list, source: Optional[str] = Non
         return {t: out[t] for t in tickers if t in out}
     erro_lote = None
     try:
-        got = await yahoo.get_quotes(list(faltam)) or {}
+        got = await yahoo.get_quotes(list(faltam) + velhas) or {}
     except Exception as e:  # noqa: BLE001 — backup fora vira marcador por ticker
         got, erro_lote = {}, str(e)[:120]
+    _aplica_yahoo_nas_velhas(out, velhas, got)
     for t, (mot, msg) in faltam.items():
         q = got.get(t)
         if isinstance(q, dict) and q.get("price") is not None:

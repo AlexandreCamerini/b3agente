@@ -590,11 +590,20 @@ def test_exclusive_uma_fonte_por_ticker_e_backup_em_lote_unico(monkeypatch):
     monkeypatch.setattr(bb, "pode_gastar", lambda fatia, now=None: True)
     monkeypatch.setattr(bb, "debita", lambda fatia, n=1, now=None: None)
 
+    # Reversão deliberada (2026-12-16): a brapi do PETR4 agora carrega carimbo
+    # FRESCO. Sem carimbo, o frescor reprova e o ticker também desce ao Yahoo
+    # (brapi velha → backup); este guardião trata do caso "brapi serviu bem".
+    from datetime import datetime
+    from app import frescor, pregao
+    monkeypatch.setattr(frescor, "agora_brt",
+                        lambda: datetime(2026, 12, 16, 10, 35, tzinfo=pregao.BRT))
+
     async def fake_fetch(symbol, params):
         if symbol != "PETR4":
             raise brapi.BrapiIndisponivel("brapi: HTTP 500")
         return {"results": [{"symbol": symbol, "regularMarketPrice": 10.0,
-                             "regularMarketPreviousClose": 9.5, "currency": "BRL"}]}
+                             "regularMarketPreviousClose": 9.5, "currency": "BRL",
+                             "regularMarketTime": "2026-12-16T13:30:00.000Z"}]}
     monkeypatch.setattr(brapi, "_fetch_json", fake_fetch)
     chamadas = []
 
