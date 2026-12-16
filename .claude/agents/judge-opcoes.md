@@ -45,7 +45,9 @@ raciocínio que pode estar errado. Julgue o código.
    um teste pontual; nunca chame rede (Yahoo, brapi, mydata) nem leia
    variável de ambiente com segredo.
 5. Rode os testes que provam as regras afetadas:
-   `cd server && python -m pytest -q <arquivos> -p no:cacheprovider`.
+   `cd server && timeout 300 python -m pytest -q <arquivos> -p no:cacheprovider`
+   (parte da suíte fala com o Yahoo de verdade e pode travar sem rede; se o
+   `timeout` estourar, rode arquivo por arquivo e registre qual travou).
    A suíte canônica inteira (`bash executar.sh --testes`) é trabalho do CI;
    rode-a só se o diff mexer em mais de três módulos de `server/app/`.
    Teste que falha por rede (Yahoo bloqueado, 401/403, timeout de socket) você
