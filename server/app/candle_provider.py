@@ -30,7 +30,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from . import brapi, brapi_budget, frescor, mydata_budget, mydata_client, yahoo
+from . import brapi, brapi_budget, frescor, mydata_budget, mydata_client, pregao, yahoo
 
 # DECISÃO (260909-oyu, aplicada aqui em 260911-15a pelo achado A-10): produção
 # roda no Railway com o container em UTC, então `time.localtime()` era UTC e o
@@ -609,8 +609,22 @@ MOTIVOS_SEM_COTACAO = {
     "sem_token": "brapi sem token configurado",
     "orcamento": "orçamento diário da brapi esgotado",
     "http": "brapi indisponível (erro HTTP/rede)",
+    # Auditoria 2026-12-16 (achado 1): a brapi respondeu, mas com carimbo
+    # velho (véspera/congelado) — o backup é tentado e só vale se fresco.
+    "brapi_atrasada": "brapi respondeu com cotação atrasada/de outro pregão",
     "yahoo_falhou": "backup Yahoo também sem cotação",
 }
+
+# Veredito de frescor da brapi que dispara o backup Yahoo. `sem_carimbo` fica
+# de fora de propósito: é payload quebrado, não fonte atrasada, e segue o
+# caminho legado (o ciclo barra por frescor).
+_MOTIVOS_FRESCOR_BACKUP = ("fora_do_pregao_corrente", "cotacao_atrasada")
+
+# TTL do cache brapi no ciclo do agente (auditoria 2026-12-16, achado 2): o
+# frescor mede `agora - asOf`, então cache longo soma ao atraso nominal da
+# fonte. Teto fixo, SEM o ×3 do soft stop das telas (`_spot_ttl`): em
+# degradado a idade chegava a ~1800 s contra o limite de 1200 s.
+AGENT_SPOT_TTL_MAX_S = 300.0
 
 
 class _BrapiNaoServiu(QuoteUnavailable):
@@ -635,13 +649,19 @@ def agent_fallback_ligado() -> bool:
     return (os.environ.get("B3_AGENT_FALLBACK_YAHOO") or "1").strip().lower() not in ("0", "false", "nao", "não", "off")
 
 
+def _agent_spot_ttl() -> float:
+    """TTL do cache brapi para o agente: o intervalo configurado, limitado a
+    `AGENT_SPOT_TTL_MAX_S` e nunca triplicado por `degradado("spot")`."""
+    return min(float(brapi_budget.spot_intervalo_s()), AGENT_SPOT_TTL_MAX_S)
+
+
 async def _quote_brapi_or_raise(ticker: str) -> dict:
     """Como `_quote_brapi`, mas NUNCA engole a falha — levanta
     `_BrapiNaoServiu` com o motivo estruturado. Reusa cache compartilhado
     (gratuito), orçamento (fatia `agente`, 261209-cot) e o acervo."""
     if not brapi.tem_token():
         raise _BrapiNaoServiu("sem_token", f"brapi sem BRAPI_TOKEN — sem cotação de {ticker}.")
-    q = brapi.quote_cached(ticker, _spot_ttl())
+    q = brapi.quote_cached(ticker, _agent_spot_ttl())
     if q is not None:
         return {**q, "source": "brapi"}
     if not brapi_budget.reservar(AGENT_FATIA_BRAPI):   # A-11: check+debit atômico
@@ -677,12 +697,25 @@ async def _get_quotes_exclusive_bruto(tickers: list, source: Optional[str] = Non
         got = await yahoo.get_quotes(tickers)
         return {t: ({**q, "source": "yahoo"} if isinstance(q, dict) else q)
                 for t, q in got.items()}
-    out, faltam = {}, {}
+    out, faltam, velhas = {}, {}, {}
+    fallback_on = agent_fallback_ligado()
+    agora = frescor.agora_brt()
+    pode_backup_frescor = fallback_on and pregao.in_market_hours(agora)
     for t in tickers:
         try:
             out[t] = await _quote_brapi_or_raise(t)
         except Exception as e:  # noqa: BLE001 — vira backup ou marcador, nunca derruba o lote
             faltam[t] = (_motivo_de(e), str(e)[:160])
+            continue
+        # Achado 1 (auditoria 2026-12-16): brapi que RESPONDE com carimbo velho
+        # não é sucesso — o backup é tentado. Cada ticker segue com UMA fonte
+        # no ciclo (ADR-008): o Yahoo só substitui se passar no frescor; senão
+        # a cotação brapi fica (e é barrada pelo veredito, como antes).
+        if pode_backup_frescor:
+            fr = frescor.avaliar(out[t].get("asOf"), agora)
+            if not fr["ok"] and fr["motivo"] in _MOTIVOS_FRESCOR_BACKUP:
+                velhas[t] = out.pop(t)
+                faltam[t] = ("brapi_atrasada", f"brapi com carimbo {fr['motivo']} (idade {fr['idadeS']} s)")
     if not faltam:
         return out
     if not agent_fallback_ligado():
@@ -698,6 +731,14 @@ async def _get_quotes_exclusive_bruto(tickers: list, source: Optional[str] = Non
         got, erro_lote = {}, str(e)[:120]
     for t, (mot, msg) in faltam.items():
         q = got.get(t)
+        if t in velhas:
+            # Backup de FRESCOR: só troca se o Yahoo tem preço E passa no frescor.
+            if (isinstance(q, dict) and q.get("price") is not None
+                    and frescor.avaliar(q.get("asOf"), agora)["ok"]):
+                out[t] = {**q, "source": "yahoo", "fallback": True, "motivoBrapi": mot}
+            else:
+                out[t] = velhas[t]   # mantém a brapi (barrada por frescor adiante)
+            continue
         if isinstance(q, dict) and q.get("price") is not None:
             out[t] = {**q, "source": "yahoo", "fallback": True, "motivoBrapi": mot}
             continue
