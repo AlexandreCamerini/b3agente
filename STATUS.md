@@ -10,5 +10,5 @@ Sem push/merge/deploy/segredo: ver PENDENTES-ALEX.md. Premissas: PREMISSAS.md.
 | F3 | max_tokens das análises: flag truncada + aviso (aditivo) | INTEGRADA (cherry-pick de b22483b3) | 7 novos + 85 alvo verdes | front não lê truncada/avisoTruncada ainda (paridade stores); ver PENDENTES |
 | F4 | Diagnóstico h01 / D-08 / lastro | INTEGRADA (51f9dd70, só docs) | n/a | F5 aplica heartbeat + log D-08 enriquecido; lastro = por desenho (D-09), sem ação |
 | F5 | Observabilidade: heartbeat h01, log D-08, qty/qtyTravada no lastro | INTEGRADA (0e5bfd02) | 8 novos; 624 test_motor_* verdes | - |
-| F6 | C-29 medição de cobertura (scripts/cobertura.sh) | em andamento | - | revisar e integrar |
+| F6 | C-29 scripts/cobertura.sh + docs/COBERTURA.md | INTEGRADA (773668e5) | 3 novos verdes; % NÃO medido (coverage ausente no venv, sem rede) | Alex: pip install -r server/requirements.txt e bash scripts/cobertura.sh --rapido |
 | F7 | marcoNaoValidado malformado trava a venda | em andamento | - | revisar e integrar |

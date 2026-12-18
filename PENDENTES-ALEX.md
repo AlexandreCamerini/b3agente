@@ -10,3 +10,4 @@
 - [ ] IN-02: `store.buy`/`store.sell` do agente sem ORDER_LOCK (risco de double-spend de cash); `buy_option`, `reset_portfolio`, `migrar_carteira_demo`, `store.put`/`seed_from` — ver docs/auditoria-lock-positions-2026-12-18.md. Exige teste de concorrência + nova rodada do golden: decisão do Alex antes de mexer em caminho de dinheiro.
 - [ ] Rodar fora do sandbox: `web/tests/test_marcos_stores.mjs` e `npx vite build` (F2 tocou web/src/persistence.js).
 - [ ] Backlog REPORT-01: C-10 (frase literal "Não há dados suficientes para concluir" — mexe em prompts, paridade defaults.py↔catalog.js) e C-17 (troca de modo recarrega o app — App.jsx) são decisão de produto; não tocados.
+- [ ] Instalar `coverage` no venv (`pip install -r server/requirements.txt`) e rodar `bash scripts/cobertura.sh --rapido` para obter o % (C-29).
