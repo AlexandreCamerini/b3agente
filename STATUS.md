@@ -10,3 +10,4 @@ Sem push/merge/deploy/segredo: ver PENDENTES-ALEX.md. Premissas: PREMISSAS.md.
 | F3 | max_tokens das análises: flag truncada + aviso (aditivo) | INTEGRADA (cherry-pick de b22483b3) | 7 novos + 85 alvo verdes | front não lê truncada/avisoTruncada ainda (paridade stores); ver PENDENTES |
 | F4 | Diagnóstico h01 / D-08 / lastro | INTEGRADA (51f9dd70, só docs) | n/a | F5 aplica heartbeat + log D-08 enriquecido; lastro = por desenho (D-09), sem ação |
 | F5 | Observabilidade: heartbeat h01, log D-08 enriquecido, qty/qtyTravada no bloqueio lastro | em andamento | - | revisar e integrar |
+| F6 | C-29 medição de cobertura (scripts/cobertura.sh) | em andamento | - | revisar e integrar |
