@@ -440,6 +440,59 @@ def _params_efetivos(config: dict, max_tokens_pedido: int):
     return temperatura, teto
 
 
+class _TextoLLM(str):
+    """Texto da IA que carrega o MOTIVO de parada do provedor. É um `str` de
+    verdade (callers e mocks de `_call_llm` seguem funcionando sem mudança);
+    `stop_reason` só existe quando o provedor o informou. Sinal de que a
+    resposta foi CORTADA por limite de tamanho: `truncada`."""
+    stop_reason = None
+
+    @property
+    def truncada(self) -> bool:
+        return str(self.stop_reason or "").lower() in ("max_tokens", "length", "max_output_tokens")
+
+
+def _com_motivo(texto: str, motivo) -> "_TextoLLM":
+    t = _TextoLLM(texto)
+    t.stop_reason = motivo if motivo else None
+    return t
+
+
+def foi_truncada(raw) -> bool:
+    """True se `raw` (saída de `_call_llm`) veio cortada por limite de tokens."""
+    return bool(getattr(raw, "truncada", False))
+
+
+AVISO_TRUNCADA = ("Análise incompleta: a resposta da IA foi cortada por limite de tamanho. "
+                  "O conteúdo pode estar incompleto; gere a análise novamente.")
+
+
+def marcar_truncada(result, raw, rota: str, ticker: str = "", config: dict = None, max_tokens=None):
+    """Se `raw` veio truncado: registra warn no obslog (sem texto da resposta,
+    sem chave) e acrescenta ao `result` (dict) os campos ADITIVOS
+    `truncada: True` e `avisoTruncada`. Não inventa conteúdo nem muda os demais
+    campos. Não truncada: devolve `result` intacto (sem chave nova)."""
+    if not foi_truncada(raw):
+        return result
+    try:
+        from . import obslog
+        obslog.log("llm", "resposta da IA truncada por max_tokens", level="warn",
+                   rota=rota, ticker=ticker,
+                   modelo=str((config or {}).get("model") or ""),
+                   provider=str((config or {}).get("provider") or ""),
+                   stop_reason=str(getattr(raw, "stop_reason", "")),
+                   max_tokens=str(max_tokens or ""))
+    except Exception:  # noqa: BLE001 — log nunca derruba a análise
+        pass
+    if isinstance(result, dict):
+        result["truncada"] = True
+        result["avisoTruncada"] = AVISO_TRUNCADA
+        # visível mesmo em cliente que ainda não lê o campo novo
+        if isinstance(result.get("markdown"), str):
+            result["markdown"] = result["markdown"].rstrip() + "\n\n_" + AVISO_TRUNCADA + "_"
+    return result
+
+
 async def _call_anthropic(config, key, system, user, max_tokens):
     url = "https://api.anthropic.com/v1/messages"
     headers = {"content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"}
@@ -466,7 +519,7 @@ async def _call_anthropic(config, key, system, user, max_tokens):
     texto = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
     if not texto:
         raise _texto_vazio_error(config, data.get("stop_reason"), data.get("content"))
-    return texto
+    return _com_motivo(texto, data.get("stop_reason"))
 
 
 async def _call_openai_compatible(base_url, config, key, system, user, max_tokens):
@@ -502,7 +555,7 @@ async def _call_openai_compatible(base_url, config, key, system, user, max_token
     texto = ((ch0.get("message") or {}).get("content") or "").strip()
     if not texto:
         raise _texto_vazio_error(config, ch0.get("finish_reason"), None)
-    return texto
+    return _com_motivo(texto, ch0.get("finish_reason"))
 
 
 async def _call_google(config, key, system, user, max_tokens):
@@ -533,7 +586,8 @@ async def _call_google(config, key, system, user, max_tokens):
     texto = "".join(p.get("text", "") for p in ((cand.get("content") or {}).get("parts") or [])).strip()
     if not texto:
         raise _texto_vazio_error(config, cand.get("finishReason"), None)
-    return texto
+    _fr = str(cand.get("finishReason") or "")
+    return _com_motivo(texto, "max_tokens" if _fr.upper() == "MAX_TOKENS" else _fr)
 
 
 # Default por provedor: um modelo VAZIO não deve derrubar TODA análise
@@ -677,6 +731,7 @@ async def analyze_structured(config: dict, skill: dict, profile: dict, account: 
     if not raw:
         raise RuntimeError("A LLM nao retornou texto.")
     r = parse_rich(raw)
+    marcar_truncada(r, raw, "technical/analyze", ticker, config, 1800)
     k = (r.get("kpis") or {}) if isinstance(r, dict) else {}
     # qa/39 (P1-1): vocabulário da MESA no N2 operador — a normalização
     # educacional do kpi.py reescrevia COMPRAR→"Estudar alta" e derrubava
@@ -720,6 +775,7 @@ async def analyze(config: dict, skill: dict, profile: dict, account: dict, ticke
     if not raw:
         raise RuntimeError("A LLM nao retornou texto.")
     r = parse_rich(raw)
+    marcar_truncada(r, raw, "analyze", ticker, config, 1300)
     k = (r.get("kpis") or {}) if isinstance(r, dict) else {}
     if operador and k.get("recomendacao"):
         _PRO = {"Estudar alta": "COMPRAR", "Estudar baixa": "VENDER",
@@ -1020,6 +1076,7 @@ async def analyze_deep(config: dict, profile: dict, ticker: str, context: dict, 
         # retornava direto e, no operador, entregava "Monitorar" (vocabulário
         # de estudo) sem passar pelo enum PRO.
         data = _deep_fallback(raw)
+    marcar_truncada(data, raw, "scan/deep", ticker, config, 3200)
     data.setdefault("modelosUtilizados", [])
     # FASE 8B (B3): validação do rótulo por MODO — mesa usa decisões diretas;
     # estudo mantém o vocabulário educacional. Valor fora do conjunto vira o

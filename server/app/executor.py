@@ -121,8 +121,11 @@ def aplicar(conn, escopo, decisao, ordem, par, *, agora) -> ResultadoAplicar:
                     elif not isinstance(pos.get(marco), (int, float)) \
                             or abs(float(pos.get(marco)) - float(ordem.gatilho)) > _TOL_MARCO:
                         saida = "obsoleta"
-                    elif isinstance(pos.get("marcoNaoValidado"), dict) \
-                            and marco in pos.get("marcoNaoValidado"):
+                    elif pos.get("marcoNaoValidado") is not None \
+                            and (not isinstance(pos.get("marcoNaoValidado"), dict)
+                                 or marco in pos.get("marcoNaoValidado")):
+                        # fail-closed (marca malformada tambem barra); inline porque o
+                        # guardiao do bloco `aplicar` restringe chamadas a store.*
                         saida = "obsoleta"  # D-13: marca de "não validado" surgiu desde a Ordem
                     elif store.qty_livre(pos) < qtd:
                         saida = "lastro"
@@ -266,6 +269,9 @@ def evento_nao_executado(ticker, marco, motivo, preco, limite=None, fonte=None) 
 # Contador em memória (escopo -> ciclos seguidos com >=1 decisão em transacao_alheia /
 # banco_ocupado). Zera no restart do processo (aceito: a falha volta a ser contada em
 # 4 ticks). Revisão 4 (W-f).
+# INVARIANTE (53-REVIEW IN-04): só roda no event loop (`ciclo_a1` e a passada são
+# `async` no mesmo loop); read-modify-write sem lock. Chamador em thread-pool
+# exigiria `threading.Lock`.
 _FALHAS_INTERNAS: dict = {}
 _LIMITE_FALHAS = 3
 _MOTIVOS_FALHA_INTERNA = ("transacao_alheia", "banco_ocupado", "falha_interna")

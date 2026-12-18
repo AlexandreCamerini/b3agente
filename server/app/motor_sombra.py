@@ -13,6 +13,7 @@ Critério de virada (D-02): só o rótulo `nao_explicada` conta contra ir para
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 
 from boris_engine.tipos import Acao, R1_FRESCOR, R2_GAP, R3_CONTINUO, R5_ATRASO
@@ -217,7 +218,42 @@ def comparar(decisoes, ordens, bloqueios, legado, *, conta_sem_server_enabled=Fa
 # ---------------------------------------------------------------- registro ---
 # Dedupe do log de divergência por (escopo, ordem, rótulos, dia BRT). Em memória
 # de processo (best-effort, como o dedupe de `agent._aviso_diario`).
+# INVARIANTE (53-REVIEW IN-04): só roda no event loop (ciclo/passada são `async` no
+# mesmo loop). Sem lock; se `registrar` passar a rodar em thread-pool, trocar por
+# `threading.Lock` fino ou estrutura thread-safe.
 _LOG_VISTOS: set = set()
+
+# Retenção da trilha de sombra (53-REVIEW IN-01). Purga por `criado_em`, no máximo
+# 1x por dia BRT por processo, disparada na 1ª escrita do dia em `registrar` (só
+# `sombra`/`on` chegam aqui: `off` não toca a tabela). Env inválida/<=0 => default.
+RETENCAO_SOMBRA_DIAS_PADRAO = 30
+_ENV_RETENCAO = "B3_SOMBRA_RETENCAO_DIAS"
+_PURGA_DIA: str = ""  # dia BRT da última purga neste processo (estado de processo; mesmo invariante do event loop)
+
+
+def retencao_dias() -> int:
+    try:
+        n = int(str(os.environ.get(_ENV_RETENCAO, "")).strip())
+    except (TypeError, ValueError):
+        return RETENCAO_SOMBRA_DIAS_PADRAO
+    return n if n > 0 else RETENCAO_SOMBRA_DIAS_PADRAO
+
+
+def _purgar_se_devido(conn, agora, dia: str) -> int:
+    """Purga 1x/dia BRT/processo. Nunca propaga exceção; em falha não marca o dia
+    (tenta de novo na próxima escrita)."""
+    global _PURGA_DIA
+    if not dia or dia == _PURGA_DIA:
+        return 0
+    try:
+        n = db.purgar_sombra(conn, retencao_dias(), agora)
+    except Exception as e:  # noqa: BLE001
+        obslog.log("motor", "sombra: falha na purga de retenção", level="warn", erro=repr(e)[:150])
+        return 0
+    _PURGA_DIA = dia
+    if n:
+        obslog.log("motor", "sombra: purga de retenção", level="info", removidas=n, dias=retencao_dias())
+    return n
 
 
 def registrar(conn, escopo, linhas, agora) -> bool:
@@ -229,6 +265,8 @@ def registrar(conn, escopo, linhas, agora) -> bool:
     except Exception:  # noqa: BLE001
         dia = ""
     user = "__anon__" if escopo in (None, "") else str(escopo)
+    if linhas:
+        _purgar_se_devido(conn, agora, dia)
     for linha in (linhas or []):
         try:
             reg = dict(linha)
@@ -261,6 +299,8 @@ def registrar(conn, escopo, linhas, agora) -> bool:
 
 
 # ------------------------------------------------------------- medição D-08 ---
+# INVARIANTE (53-REVIEW IN-04): só roda no event loop; `medir_abertura` itera e muta
+# este set sem lock. Chamador em thread-pool exigiria `threading.Lock`.
 _MEDIDOS: set = set()
 _JANELA_MIN = 20
 
@@ -288,6 +328,9 @@ def medir_abertura(quotes_data, agora, cal, *, vesperas=None) -> int:
         _MEDIDOS.add((t, minuto))
         obslog.log("motor", "medicao D-08 abertura", level="info", t=t, asOf=q.get("asOf"),
                    price=q.get("price"), open=q.get("open"), low=q.get("low"), high=q.get("high"),
-                   fonte=q.get("source"), openVespera=vesperas.get(t))
+                   fonte=q.get("source"), openVespera=vesperas.get(t),
+                   # diagnostico 2026-12-18 s2: separa sem cotacao x Yahoo (open None) x fonte nula
+                   source=q.get("source"), motivo=q.get("motivo"), motivoBrapi=q.get("motivoBrapi"),
+                   fallback=q.get("fallback"), chaves=",".join(sorted(str(k) for k in q))[:120])
         n += 1
     return n

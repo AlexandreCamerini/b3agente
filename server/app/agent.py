@@ -1447,9 +1447,11 @@ def _guarda_marca_nao_validado(conn, scope, pos: dict, q, fr_ok, breach_stop, hi
     `fora_do_laco` (sombra sem tick do laço): só PIORA a marca (lado_errado); limpar e
     gap_legitimo não escrevem, espelhando o on fora do laço. `pos` é uma cópia local: a marca
     é reatribuída (dict novo), nunca mutada."""
-    marcas = pos.get("marcoNaoValidado")
-    if marcas is None:
+    if pos.get("marcoNaoValidado") is None:
         return [], False
+    # leitura tolerante: marco malformado vira marca sintética (bloqueia só ele; curável)
+    marcas = store.marcas_validas(pos)
+    pos["marcoNaoValidado"] = marcas
     from . import executor_estado  # import local: só com marca presente
     from .calendario_pregao import CalendarioPregao
     agora = _agora_brt()
@@ -2338,7 +2340,8 @@ async def _ciclo_contas_h01(conn, notify_push, agora, tick_em=None) -> None:
     c = {"contas": 0, "tickers": 0, "sem_cache": 0, "cache_velho": 0, "cache_fresco": 0,
          "executou": 0, "decidiu": 0}
     _agora_ts = time.time()
-    for uid in list_contas_protecao_h01(conn):
+    _candidatas = list_contas_protecao_h01(conn)
+    for uid in _candidatas:
         _ult = LAST_USER_RUN.get(uid, 0)
         try:
             _ag = store.get(conn, "agent", user_id=uid) or {}
@@ -2383,6 +2386,10 @@ async def _ciclo_contas_h01(conn, notify_push, agora, tick_em=None) -> None:
             print(f"[agent] ciclo H-01 de {str(uid)[:8]}… falhou: {e}")
     if c["contas"] > 0:
         obslog.log("agent", "motor h01 tick", level="info", modo=modo, **c)
+    else:
+        # heartbeat barato (diagnostico 2026-12-18 s1): prova que o tick rodou sem conta H-01
+        obslog.log("agent", "motor h01 tick vazio", level="info", modo=modo,
+                   tick_em=str(tick_em), candidatas=len(_candidatas))
 
 
 def _gravar_ultimo_tick(conn) -> None:

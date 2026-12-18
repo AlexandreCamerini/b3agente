@@ -4,7 +4,7 @@ independente do diretorio de onde o app e iniciado.
 Modelo simples chave-valor: cada secao do estado (config, skill, watchlist,
 cash, positions, history, agent) e uma linha com o valor em JSON.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from contextlib import contextmanager
 import json
@@ -607,6 +607,18 @@ def inserir_sombra(conn: sqlite3.Connection, linha: dict) -> None:
         tuple(dados.get(c) for c in _SOMBRA_COLS),
     )
     conn.commit()
+
+
+def purgar_sombra(conn: sqlite3.Connection, dias: int, agora: Optional[datetime] = None) -> int:
+    """Retenção da trilha de sombra (53-REVIEW IN-01): apaga linhas de
+    `execucoes_sombra` com `criado_em` anterior a `dias` dias. `criado_em` é ISO
+    UTC (`_now_iso`), comparável lexicograficamente. Só toca a tabela de sombra;
+    nunca `execucoes`. Devolve quantas linhas removeu."""
+    ref = agora if isinstance(agora, datetime) else datetime.now(timezone.utc)
+    corte = (ref.astimezone(timezone.utc) - timedelta(days=dias)).replace(microsecond=0).isoformat()
+    cur = conn.execute("DELETE FROM execucoes_sombra WHERE criado_em < ?", (corte,))
+    conn.commit()
+    return cur.rowcount or 0
 
 
 def listar_execucoes(conn: sqlite3.Connection, user_id: str, limite: int = 50) -> list:

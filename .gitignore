@@ -68,3 +68,7 @@ medicao-railway-*.txt
 # cache de candles do harness de backtest (scripts/backtest_sinal.py) — dado
 # reproduzível por download, não pertence ao repositório
 .cache-backtest/
+
+# cobertura (scripts/cobertura.sh)
+server/.cobertura/
+server/.coverage
