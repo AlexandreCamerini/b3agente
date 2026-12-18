@@ -6,7 +6,7 @@ Sem push/merge/deploy/segredo: ver PENDENTES-ALEX.md. Premissas: PREMISSAS.md.
 | Frente | Escopo | Estado | Testes | Próximo |
 |---|---|---|---|---|
 | F1 | IN-01 retenção execucoes_sombra + IN-04 invariante | INTEGRADA (cherry-pick de b7a81e17) | 13 novos + 629 alvo verdes | - |
-| F2 | IN-03 tolerância em `_position_on` + IN-02 auditoria de mutadores sem ORDER_LOCK | em andamento | – | revisar e integrar |
+| F2 | IN-03 tolerância marco_igual (+ espelho deviceStore) + IN-02 ORDER_LOCK nos mutadores triviais | INTEGRADA (8c1783a0) | 8 novos; 96 alvo verdes; .mjs campos_servidor ok | test_marcos_stores.mjs e vite build só fora do sandbox |
 | F3 | max_tokens das análises: flag truncada + aviso (aditivo) | INTEGRADA (cherry-pick de b22483b3) | 7 novos + 85 alvo verdes | front não lê truncada/avisoTruncada ainda (paridade stores); ver PENDENTES |
 | F4 | Diagnóstico h01 / D-08 / lastro | INTEGRADA (51f9dd70, só docs) | n/a | F5 aplica heartbeat + log D-08 enriquecido; lastro = por desenho (D-09), sem ação |
 | F5 | Observabilidade: heartbeat h01, log D-08 enriquecido, qty/qtyTravada no bloqueio lastro | em andamento | - | revisar e integrar |
