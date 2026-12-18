@@ -2547,7 +2547,8 @@ async def analyze_technical_model(ticker: str, body: dict = Body(default={}), sc
     # impressão que o device envia, e ele fica com a cópia dele.
     guardada = None if body.get("config") else (store.get(_conn, "analyses", user_id=scope) or {}).get(t)
     fp_conhecida = body.get("promptFp") or (guardada or {}).get("promptFp")
-    if fp_conhecida and fp_conhecida == prompt_fp:
+    # análise TRUNCADA nunca é reaproveitada: o reuso a serviria para sempre
+    if fp_conhecida and fp_conhecida == prompt_fp and not (guardada or {}).get("truncada"):
         if guardada:
             return {"t": t, "quote": quote, "reaproveitada": True, **guardada}
         return {"t": t, "quote": quote, "reaproveitada": True, "promptFp": prompt_fp,
@@ -2679,6 +2680,8 @@ async def analyze_technical_model(ticker: str, body: dict = Body(default={}), sc
         "at": now_str(),
         "fonte": "ia",
         "iaIndisponivel": None,
+        # aditivo: só presente quando a resposta da IA foi cortada (max_tokens)
+        **({"truncada": True, "avisoTruncada": result.get("avisoTruncada")} if result.get("truncada") else {}),
     }
     if not body.get("config"):
         store.set_analysis(_conn, t, payload, user_id=scope)
@@ -2792,6 +2795,7 @@ async def analyze(ticker: str, body: dict = Body(default={}), scope: Optional[st
         "at": at,
         "fonte": "ia",
         "iaIndisponivel": None,
+        **({"truncada": True, "avisoTruncada": result.get("avisoTruncada")} if result.get("truncada") else {}),
     }
     # persiste a ultima analise do ativo (versao web); o handset persiste no aparelho
     if not (body or {}).get("config"):

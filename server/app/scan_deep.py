@@ -142,7 +142,9 @@ async def run_deep(scan_payload: dict, top_n: int, period: str, deep_call, concu
                     "deep": deep,
                     "cache": False,
                 }
-                _DEEP_CACHE[key] = {k: v for k, v in payload.items() if k != "cache"}
+                # leitura TRUNCADA (max_tokens) não entra no cache global do dia
+                if not (isinstance(deep, dict) and deep.get("truncada")):
+                    _DEEP_CACHE[key] = {k: v for k, v in payload.items() if k != "cache"}
                 results.append(payload)
             except Exception as e:  # noqa: BLE001 — 1 ativo não derruba o deep
                 # Debug n3-carteira-stopalvo-502: este except engolia a falha da
