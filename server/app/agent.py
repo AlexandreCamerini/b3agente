@@ -1447,9 +1447,11 @@ def _guarda_marca_nao_validado(conn, scope, pos: dict, q, fr_ok, breach_stop, hi
     `fora_do_laco` (sombra sem tick do laço): só PIORA a marca (lado_errado); limpar e
     gap_legitimo não escrevem, espelhando o on fora do laço. `pos` é uma cópia local: a marca
     é reatribuída (dict novo), nunca mutada."""
-    marcas = pos.get("marcoNaoValidado")
-    if marcas is None:
+    if pos.get("marcoNaoValidado") is None:
         return [], False
+    # leitura tolerante: marco malformado vira marca sintética (bloqueia só ele; curável)
+    marcas = store.marcas_validas(pos)
+    pos["marcoNaoValidado"] = marcas
     from . import executor_estado  # import local: só com marca presente
     from .calendario_pregao import CalendarioPregao
     agora = _agora_brt()

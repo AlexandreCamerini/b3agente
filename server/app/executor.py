@@ -121,8 +121,11 @@ def aplicar(conn, escopo, decisao, ordem, par, *, agora) -> ResultadoAplicar:
                     elif not isinstance(pos.get(marco), (int, float)) \
                             or abs(float(pos.get(marco)) - float(ordem.gatilho)) > _TOL_MARCO:
                         saida = "obsoleta"
-                    elif isinstance(pos.get("marcoNaoValidado"), dict) \
-                            and marco in pos.get("marcoNaoValidado"):
+                    elif pos.get("marcoNaoValidado") is not None \
+                            and (not isinstance(pos.get("marcoNaoValidado"), dict)
+                                 or marco in pos.get("marcoNaoValidado")):
+                        # fail-closed (marca malformada tambem barra); inline porque o
+                        # guardiao do bloco `aplicar` restringe chamadas a store.*
                         saida = "obsoleta"  # D-13: marca de "não validado" surgiu desde a Ordem
                     elif store.qty_livre(pos) < qtd:
                         saida = "lastro"

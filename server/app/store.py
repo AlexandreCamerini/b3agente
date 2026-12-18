@@ -740,6 +740,65 @@ def _carimbar_e_marcar(p: dict, marco: str, has_marco: bool, mudou: bool, novo,
         _marca_pop(p, marco)
 
 
+_MARCOS_MARCA = ("stop", "alvo")
+_AVISADOS_MARCA_MALFORMADA: dict = {}
+
+
+def primeira_vez_hoje_marca_malformada(pos, marco: str) -> bool:
+    """Dedupe do aviso de marca malformada/estado desconhecido: True só na 1a
+    vez por (ticker, posicaoId, marco) no dia (BRT). Estado de processo, limpo
+    pelo conftest. Total: nunca levanta."""
+    try:
+        dia = frescor.agora_brt().date().isoformat()
+        chave = (str(pos.get("t")), str(pos.get("posicaoId") or ""), str(marco))
+        if len(_AVISADOS_MARCA_MALFORMADA) > 2000:
+            _AVISADOS_MARCA_MALFORMADA.clear()
+        if _AVISADOS_MARCA_MALFORMADA.get(chave) == dia:
+            return False
+        _AVISADOS_MARCA_MALFORMADA[chave] = dia
+        return True
+    except Exception:  # noqa: BLE001 - dedupe nunca derruba a leitura
+        return True
+
+
+def _marca_malformada_substituta() -> dict:
+    """Marca sintética de um marco cuja entrada em `marcoNaoValidado` está
+    malformada. `estado` AUSENTE de propósito: `revalidar_nao_validado` trata
+    estado desconhecido como lado_errado (nunca gap_legitimo; só limpa com
+    cotação válida do lado certo) e emite o seu aviso 1x/posição/dia. O marco
+    fica "não executável até revalidar", nunca vendido e nunca travado."""
+    return {"salvoEm": None, "precoRefSalvar": None, "fonteRef": None, "refEm": None}
+
+
+def marcas_validas(pos) -> dict:
+    """Leitura TOLERANTE e única de `pos["marcoNaoValidado"]` -> {marco: marca}
+    só com 'stop'/'alvo' (chaves fora disso são ignoradas). Total: nunca levanta,
+    não escreve, não loga.
+
+    - ausente/None/{} -> {} (sem marca);
+    - campo inteiro que não é dict (list/str/número) -> os DOIS marcos viram a
+      marca sintética (não dá para saber qual marco o campo descrevia;
+      fail-closed e curável pela revalidação);
+    - entrada de um marco que não é dict (str/None/list/...) -> SÓ aquele marco
+      vira a marca sintética; o outro marco segue como está;
+    - entrada dict é devolvida como veio (estado desconhecido é tratado como
+      lado_errado por `executor_estado.revalidar_nao_validado`).
+
+    Não relaxa guarda: marca (sintética ou não) continua bloqueando a venda."""
+    if not isinstance(pos, dict):
+        return {}
+    bruto = pos.get("marcoNaoValidado")
+    if bruto is None:
+        return {}
+    if not isinstance(bruto, dict):
+        return {m: _marca_malformada_substituta() for m in _MARCOS_MARCA}
+    out: dict = {}
+    for m in _MARCOS_MARCA:
+        if m in bruto:
+            out[m] = bruto[m] if isinstance(bruto[m], dict) else _marca_malformada_substituta()
+    return out
+
+
 def _marca_pop(p: dict, marco: str) -> None:
     marcas = p.get("marcoNaoValidado")
     if isinstance(marcas, dict):
@@ -768,9 +827,11 @@ def atualizar_marca_nao_validado(conn, t: str, marco: str, acao: str, user_id=No
     p = next((x for x in positions if x["t"] == t), None)
     if p is None:
         return False
-    marcas = p.get("marcoNaoValidado")
-    if not isinstance(marcas, dict) or not isinstance(marcas.get(marco), dict):
+    marcas = marcas_validas(p)  # tolerante: marca malformada também pode ser curada
+    if marco not in marcas:
         return False
+    # normaliza o campo (marcas malformadas viram a sintética) antes de agir
+    p["marcoNaoValidado"] = marcas
     if acao == "limpar":
         _marca_pop(p, marco)
     else:

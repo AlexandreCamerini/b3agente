@@ -41,6 +41,18 @@ def _motor_estado_tick_limpo():
 
 
 @pytest.fixture(autouse=True)
+def _avisos_marca_malformada_limpos():
+    """Dedupe 1x/posição/dia do aviso de marca malformada é estado de PROCESSO;
+    sem zerar, um teste anterior silenciaria o aviso que o seguinte conta."""
+    try:
+        from app import store
+        store._AVISADOS_MARCA_MALFORMADA.clear()
+    except (ImportError, AttributeError):
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _despertador_limpo():
     """Fase 53 (53-10, warning (f)): ver docstring do módulo."""
     try:

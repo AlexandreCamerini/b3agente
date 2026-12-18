@@ -89,8 +89,7 @@ def _iso_aware(v):
 
 
 def _marca_do(pos: dict, marco: str):
-    marcas = pos.get("marcoNaoValidado") if isinstance(pos, dict) else None
-    return marcas.get(marco, _AUSENTE) if isinstance(marcas, dict) else _AUSENTE
+    return store.marcas_validas(pos).get(marco, _AUSENTE)
 
 
 def ordem_id(escopo, pos: dict, marco: str) -> str:
@@ -148,12 +147,10 @@ def montar_ordens(escopo, posicoes_efetivas, par):
             if store.qty_livre(pos) < qtd:
                 bloqueios += [_bloqueio(pos, m, "lastro") for m in armados]
                 continue
-            marcas = pos.get("marcoNaoValidado")
-            if marcas is not None and not isinstance(marcas, dict):
-                bloqueios += [_bloqueio(pos, m, "dado_corrompido") for m in armados]
-                continue
+            # leitura tolerante (marco malformado = só ele não validado/curável)
+            marcas = store.marcas_validas(pos)
             for m in armados:
-                if isinstance(marcas, dict) and m in marcas:
+                if m in marcas:
                     marca = marcas[m]
                     estado = marca.get("estado") if isinstance(marca, dict) else None
                     motivo = ("nao_validado_aguardando" if estado == "pendente"
@@ -339,8 +336,9 @@ def revalidar_nao_validado(pos, marco, q, agora, cal) -> str:
     marca = _marca_do(pos, marco)
     estado = marca.get("estado") if isinstance(marca, dict) else None
     if estado not in ("pendente", "lado_errado"):
-        obslog.log("motor", "marca nao validado com estado desconhecido", level="warn",
-                   t=pos.get("t"), marco=marco, estado=repr(estado))
+        if store.primeira_vez_hoje_marca_malformada(pos, marco):  # 1x/posição/dia
+            obslog.log("motor", "marca nao validado com estado desconhecido", level="warn",
+                       t=pos.get("t"), marco=marco, estado=repr(estado))
         estado = "lado_errado"
     agora_brt = agora.astimezone(BRT)
     # Regra (4): cotação válida = a checagem do decidir (R1 + contínuo).
@@ -487,7 +485,7 @@ def _sem_marco(pos: dict, marco: str, *, desarmar: bool) -> dict:
     """Cópia local (nunca muta `pos` nem o dict aninhado). A marca do marco
     sai sempre; o valor do marco só sai se `desarmar`."""
     novo = dict(pos)
-    marcas = {k: v for k, v in (pos.get("marcoNaoValidado") or {}).items() if k != marco}
+    marcas = {k: v for k, v in store.marcas_validas(pos).items() if k != marco}
     if marcas:
         novo["marcoNaoValidado"] = marcas
     else:
@@ -528,8 +526,8 @@ def decidir_escopo(conn, escopo, posicoes_efetivas, option_positions, par, quote
     efetivas: list = []
     for pos in posicoes:
         nova = pos
-        marcas = pos.get("marcoNaoValidado")
-        if isinstance(marcas, dict):
+        marcas = store.marcas_validas(pos)
+        if marcas:
             for marco in _MARCOS:
                 t = pos.get("t")
                 if marco not in marcas or not isinstance(t, str):
