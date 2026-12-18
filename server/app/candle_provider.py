@@ -636,13 +636,26 @@ def agent_fallback_ligado() -> bool:
     return (os.environ.get("B3_AGENT_FALLBACK_YAHOO") or "1").strip().lower() not in ("0", "false", "nao", "não", "off")
 
 
+# TTL do cache brapi no ciclo do agente (auditoria 2026-12-16, achado 2): o
+# frescor mede `agora - asOf`, então cache longo soma ao atraso nominal da
+# fonte. Teto fixo, SEM o x3 do soft stop das telas (`_spot_ttl`): em
+# degradado a idade chegava a ~1800 s contra o limite de 1200 s.
+AGENT_SPOT_TTL_MAX_S = 300.0
+
+
+def _agent_spot_ttl() -> float:
+    """TTL do cache brapi para o agente: o intervalo configurado, limitado a
+    `AGENT_SPOT_TTL_MAX_S` e nunca triplicado por `degradado("spot")`."""
+    return min(float(brapi_budget.spot_intervalo_s()), AGENT_SPOT_TTL_MAX_S)
+
+
 async def _quote_brapi_or_raise(ticker: str) -> dict:
     """Como `_quote_brapi`, mas NUNCA engole a falha — levanta
     `_BrapiNaoServiu` com o motivo estruturado. Reusa cache compartilhado
     (gratuito), orçamento (fatia `agente`, 261209-cot) e o acervo."""
     if not brapi.tem_token():
         raise _BrapiNaoServiu("sem_token", f"brapi sem BRAPI_TOKEN — sem cotação de {ticker}.")
-    q = brapi.quote_cached(ticker, _spot_ttl())
+    q = brapi.quote_cached(ticker, _agent_spot_ttl())
     if q is not None:
         return {**q, "source": "brapi"}
     if not brapi_budget.reservar(AGENT_FATIA_BRAPI):   # A-11: check+debit atômico
