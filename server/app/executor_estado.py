@@ -106,8 +106,13 @@ def ordem_id(escopo, pos: dict, marco: str) -> str:
 
 
 def _bloqueio(pos: dict, marco: str, motivo: str) -> dict:
-    return {"t": pos.get("t"), "marco": marco, "motivo": motivo,
-            "preco_gatilho": pos.get(marco)}
+    b = {"t": pos.get("t"), "marco": marco, "motivo": motivo,
+         "preco_gatilho": pos.get(marco)}
+    if motivo == "lastro":
+        # observabilidade (diagnostico 2026-12-18 s3): aditivo, so no bloqueio por lastro
+        b["qty"] = pos.get("qty")
+        b["qtyTravada"] = pos.get("qtyTravada")
+    return b
 
 
 def _tickers_de(posicoes) -> list:

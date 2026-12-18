@@ -328,6 +328,9 @@ def medir_abertura(quotes_data, agora, cal, *, vesperas=None) -> int:
         _MEDIDOS.add((t, minuto))
         obslog.log("motor", "medicao D-08 abertura", level="info", t=t, asOf=q.get("asOf"),
                    price=q.get("price"), open=q.get("open"), low=q.get("low"), high=q.get("high"),
-                   fonte=q.get("source"), openVespera=vesperas.get(t))
+                   fonte=q.get("source"), openVespera=vesperas.get(t),
+                   # diagnostico 2026-12-18 s2: separa sem cotacao x Yahoo (open None) x fonte nula
+                   source=q.get("source"), motivo=q.get("motivo"), motivoBrapi=q.get("motivoBrapi"),
+                   fallback=q.get("fallback"), chaves=",".join(sorted(str(k) for k in q))[:120])
         n += 1
     return n
