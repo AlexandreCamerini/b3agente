@@ -45,6 +45,23 @@ ORDER_LOCK = threading.RLock()
 # proíbe travas dedicadas para domínios diferentes.
 WATCHLIST_LOCK = threading.RLock()
 
+
+def _sob_order_lock(fn):
+    """IN-02 (53-REVIEW, auditoria 2026-12-18): serializa o read-modify-write
+    de `positions`/`optionPositions`/`history`/`cash` com a ORDER_LOCK ÚNICA.
+    ORDER_LOCK é RLock: chamador que já a segura (executor, /api/buy) reentra
+    sem deadlock. Corpo síncrono, sem `await`/rede dentro — a trava nunca
+    atravessa I/O. Sem isto, rota síncrona do thread-pool relia fora da trava e
+    regravava o blob depois do COMMIT do executor (lost update)."""
+    import functools
+
+    @functools.wraps(fn)
+    def _envolvida(*a, **kw):
+        with ORDER_LOCK:
+            return fn(*a, **kw)
+    return _envolvida
+
+
 # Plano 04-02 (FIX-C02): teto de entradas `status == "rejeitada"` mantidas em
 # `history` — a poda em `registrar_rejeicao` descarta só as rejeições MAIS
 # ANTIGAS acima deste teto; execuções nunca são descartadas por ele (T-04-02).
@@ -633,6 +650,20 @@ def _marco_num(v):
     return f
 
 
+def marco_igual(a, b) -> bool:
+    """IN-03 (53-REVIEW): marco reenviado "igual ao gravado". Tolerância de meio
+    centavo — o store grava preço arredondado a 2 casas (`buy`) e o cliente pode
+    reenviar o valor digitado (10.005 vs 10.01); igualdade float estrita tratava
+    isso como edição, renovando `<marco>CriadaEm` e o `salvoEm` da marca D-13.
+    None só é igual a None."""
+    if a is None or b is None:
+        return a is None and b is None
+    try:
+        return abs(float(a) - float(b)) <= 0.005 + 1e-9
+    except (TypeError, ValueError):
+        return False
+
+
 def _reancorar_stop_inicial(p: dict) -> None:
     """Review WR-03: reancora o 1R da gestão no stop vigente quando o preço médio
     muda (edição manual do usuário ou soma de lote sem marcos novos do motor).
@@ -717,6 +748,7 @@ def _marca_pop(p: dict, marco: str) -> None:
             p.pop("marcoNaoValidado", None)
 
 
+@_sob_order_lock
 def atualizar_marca_nao_validado(conn, t: str, marco: str, acao: str, user_id=None) -> bool:
     """Revalidação da marca D-13 (consumidores: executor_estado.decidir_escopo
     do 53-05 e a guarda de rollback do 53-09). `acao`: 'limpar' remove a marca
@@ -747,6 +779,7 @@ def atualizar_marca_nao_validado(conn, t: str, marco: str, acao: str, user_id=No
     return True
 
 
+@_sob_order_lock
 def set_position(conn, t: str, stop=None, alvo=None, has_stop=False, has_alvo=False,
                   alvo_extensoes=None, user_id=None, preco_ref=None, gestao_auto=None,
                   manual=False, stop_inicial=None, nao_validado=None) -> None:
@@ -773,15 +806,15 @@ def set_position(conn, t: str, stop=None, alvo=None, has_stop=False, has_alvo=Fa
                 motivo = setups.validar_marcos(novo_stop, novo_alvo, preco=preco_ref, avg=p.get("avg"))
                 if motivo:
                     raise ValueError(motivo)
-            mudou_stop = has_stop and novo_stop != p.get("stop")
-            mudou_alvo = has_alvo and novo_alvo != p.get("alvo")
-            if has_stop:
+            mudou_stop = has_stop and not marco_igual(novo_stop, p.get("stop"))
+            mudou_alvo = has_alvo and not marco_igual(novo_alvo, p.get("alvo"))
+            if has_stop and (mudou_stop or novo_stop is None):
                 p["stop"] = novo_stop
                 # quick 261023-msp (review WR-01): "Aplicar" do marco já gravado
                 # (modal lê o gravado primeiro) não é edição — o 1R fica intacto.
                 if manual and mudou_stop:
                     _reancorar_stop_inicial(p)
-            if has_alvo:
+            if has_alvo and (mudou_alvo or novo_alvo is None):
                 p["alvo"] = novo_alvo
             # Fase 53 D-05/D-13/H-03 (2026-12-12): carimbo de vigência e marca
             # "não validado" por marco. Só gravação que MUDA o valor mexe neles.
@@ -1193,6 +1226,7 @@ def sell(conn, t: str, price: float, user_id=None, qty=None, motivo: str = "manu
     return pnl
 
 
+@_sob_order_lock
 def registrar_rejeicao(conn, tipo: str, t: str, qty, price, motivo: str, user_id=None, origem: str = "manual") -> dict:
     """FIX-C02 (Plano 04-02): grava o rastro de uma tentativa de ordem que NÃO
     executou (caixa insuficiente, dado indisponível, etc.) — precedente exato
@@ -1299,6 +1333,7 @@ def buy_option(conn, contract: dict, qty: int, price: float, user_id=None, meta=
     db.kv_set(conn, "history", history, user_id=user_id)
 
 
+@_sob_order_lock
 def set_option_position(conn, contract_id: str, stop=None, alvo=None, has_stop=False, has_alvo=False, user_id=None) -> None:
     # Valida ANTES de mutar (kv inalterado): texto/bool/NaN -> ValueError PT-BR
     # (a rota traduz em 400), nunca a mensagem crua do float().
@@ -1314,6 +1349,7 @@ def set_option_position(conn, contract_id: str, stop=None, alvo=None, has_stop=F
     db.kv_set(conn, "optionPositions", opts, user_id=user_id)
 
 
+@_sob_order_lock
 def sell_option(conn, contract_id: str, price: float, user_id=None, qty=None, motivo: str = "manual",
                  origem: str = "manual"):
     # FASE 29 (SC-4): esta função NUNCA recebe o gate de opção a descoberto.

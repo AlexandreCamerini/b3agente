@@ -3350,7 +3350,7 @@ def _position_on(t: str, body: dict, stop_in, alvo_in, scope: Optional[str]) -> 
     nao_validado: dict = {}
     validacao: dict = {}
     for marco, valor in (("stop", stop_in), ("alvo", alvo_in)):
-        if valor is None or valor == pos.get(marco):
+        if valor is None or store.marco_igual(valor, pos.get(marco)):
             continue
         if not q_lido:
             q, q_lido = candle_provider.peek_quote(t), True

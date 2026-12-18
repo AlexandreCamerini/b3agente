@@ -2165,8 +2165,9 @@ function deviceStore() {
           const motivo = validarMarcos(nStop, nAlvo, undefined, pos.avg);
           if (motivo) throw new Error(motivo);
           if (temStop) {
-            const mudouStop = nStop !== pos.stop;
-            pos.stop = nStop;
+            // Review IN-03 (espelho de store.marco_igual): tolerância de meio centavo, não igualdade float estrita.
+            const mudouStop = !(nStop === pos.stop || (nStop != null && pos.stop != null && Math.abs(nStop - pos.stop) <= 0.005 + 1e-9));
+            if (mudouStop || nStop === null) pos.stop = nStop;
             // Review WR-03 (espelho de store.set_position manual=True): a edição do usuário reancora o 1R;
             // reaplicar o MESMO stop (marco gravado, quick 261023-msp WR-01) não é edição.
             if (mudouStop) reancorarStopInicial(pos);
