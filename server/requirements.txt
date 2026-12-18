@@ -28,3 +28,4 @@ pytest>=8.0
 # o login por e-mail/senha e o app funcionam sem isto.
 PyJWT[crypto]>=2.8
 h2>=4.1
+coverage>=7.0
