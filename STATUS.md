@@ -12,3 +12,9 @@ Sem push/merge/deploy/segredo: ver PENDENTES-ALEX.md. Premissas: PREMISSAS.md.
 | F5 | Observabilidade: heartbeat h01, log D-08, qty/qtyTravada no lastro | INTEGRADA (0e5bfd02) | 8 novos; 624 test_motor_* verdes | - |
 | F6 | C-29 scripts/cobertura.sh + docs/COBERTURA.md | INTEGRADA (773668e5) | 3 novos verdes; % NÃO medido (coverage ausente no venv, sem rede) | Alex: pip install -r server/requirements.txt e bash scripts/cobertura.sh --rapido |
 | F7 | marcoNaoValidado malformado (store.marcas_validas, fail-closed curável) | INTEGRADA (006f3d12) | 45 novos; 878 alvo verdes | mais restritivo que antes, nunca executa mais cedo; campo inteiro não-dict bloqueia stop e alvo até revalidar |
+
+## Fechamento (2026-12-18 ~16:50 BRT)
+Backlog sem dependência do Alex esgotado. Integrados F1..F7 (commits em `git log fbfae6ed..HEAD`).
+Verificação no sandbox: 878 testes alvo verdes (test_motor_*, test_marco*, retenção, truncada, kpi); suíte ampla do backend interrompida aos ~26% pelo limite de tempo (Yahoo/brapi negados), sem falha até ali. Suíte canônica completa NÃO rodada (PENDENTES-ALEX).
+Worktrees agent-* de subagentes seguem em .claude/worktrees (remoção bloqueada no sandbox): `git worktree remove` pelo Alex.
+Próximo: o que sobrar depende do Alex (ver PENDENTES-ALEX.md).

@@ -11,3 +11,4 @@
 - [ ] Rodar fora do sandbox: `web/tests/test_marcos_stores.mjs` e `npx vite build` (F2 tocou web/src/persistence.js).
 - [ ] Backlog REPORT-01: C-10 (frase literal "Não há dados suficientes para concluir" — mexe em prompts, paridade defaults.py↔catalog.js) e C-17 (troca de modo recarrega o app — App.jsx) são decisão de produto; não tocados.
 - [ ] Instalar `coverage` no venv (`pip install -r server/requirements.txt`) e rodar `bash scripts/cobertura.sh --rapido` para obter o % (C-29).
+- [ ] Remover worktrees temporárias dos subagentes (`git worktree list` → agent-*) e branches `worktree-agent-*` no terminal.
