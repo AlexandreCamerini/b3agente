@@ -372,6 +372,9 @@ def ler_ultimo_tick(conn):
 
 
 # Estado de PROCESSO (nunca persistido: no restart "o 1º tick é o atual").
+# INVARIANTE (53-REVIEW IN-04): só roda no event loop. `_dia_estado` faz
+# clear()+set e os leitores copiam o dict (`dict(...)`) sem lock; acesso de
+# thread-pool exigiria `threading.Lock`.
 _ESTADO_TICK: dict = {"primeiro": {}, "observados": {}, "espelho": {}}
 
 
@@ -381,7 +384,8 @@ def reiniciar_estado_tick() -> None:
 
 
 def _dia_estado(chave: str, dia: date, padrao):
-    """Estado do dia; o dict de outro pregão é descartado."""
+    """Estado do dia; o dict de outro pregão é descartado. Invariante: só no
+    event loop (sem lock; ver `_ESTADO_TICK`)."""
     d = _ESTADO_TICK[chave]
     if dia not in d:
         d.clear()
