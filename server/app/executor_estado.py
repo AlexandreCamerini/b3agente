@@ -245,6 +245,26 @@ def vela_do_pregao_anterior(t: str, hoje: date):
     return None
 
 
+def primeira_barra_intraday_do_dia(t: str, hoje: date):
+    """D-08 (medição, 2026-12-21): 1ª barra de 15 min de `hoje` no cache intraday,
+    só de `candle_cache.peek` (sem rede, sem orçamento; o intraday vive em memória,
+    L2 desligado). Escolhida pelo prefixo da `date` ("AAAA-MM-DD HH:MM", fuso da
+    bolsa), a mais cedo do dia. None se ausente. SÓ MEDIÇÃO: nada no motor lê isto;
+    serve para decidir, com dado real, se o open da vela intraday cabe na janela de
+    20 min do D-08."""
+    try:
+        velas = candle_cache.peek(t, "15m")
+    except Exception:  # noqa: BLE001 - cache ilegível = sem medição
+        return None
+    pref = hoje.isoformat()
+    melhor = None
+    for c in velas or []:
+        d = c.get("date") if isinstance(c, dict) else None
+        if isinstance(d, str) and d.startswith(pref) and (melhor is None or d < melhor["date"]):
+            melhor = c
+    return melhor
+
+
 def montar_cotacoes(tickers_acao, quotes_data, agora, cal) -> dict:
     """R-04.1: só cotação de AÇÃO dos tickers pedidos; ticker sem cotação válida
     não entra; o que mais houver no getter (opções) é descartado."""

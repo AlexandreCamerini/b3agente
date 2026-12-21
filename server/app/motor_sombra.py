@@ -265,9 +265,11 @@ _MEDIDOS: set = set()
 _JANELA_MIN = 20
 
 
-def medir_abertura(quotes_data, agora, cal, *, vesperas=None) -> int:
+def medir_abertura(quotes_data, agora, cal, *, vesperas=None, intraday=None) -> int:
     """D-08: uma linha de obslog por ticker por minuto, nos 20 min iniciais do
-    contínuo, com asOf/price/open/low/high/fonte/openVespera. Sem requisição:
+    contínuo, com asOf/price/open/low/high/fonte/openVespera e, só como medição
+    (2026-12-21), openIntraday/barraIntraday (open e `date` da 1ª barra de 15 min
+    do dia no cache; None = ainda sem barra). Sem requisição:
     recebe o dict de cotações pronto. A leitura desta medição está no runbook
     (53-12). Devolve quantas linhas logou."""
     try:
@@ -281,6 +283,7 @@ def medir_abertura(quotes_data, agora, cal, *, vesperas=None) -> int:
     for k in [k for k in _MEDIDOS if not k[1].startswith(d.isoformat())]:
         _MEDIDOS.discard(k)
     vesperas = vesperas or {}
+    intraday = intraday or {}
     n = 0
     for t, q in (quotes_data or {}).items():
         if not isinstance(q, dict) or (t, minuto) in _MEDIDOS:
@@ -288,6 +291,8 @@ def medir_abertura(quotes_data, agora, cal, *, vesperas=None) -> int:
         _MEDIDOS.add((t, minuto))
         obslog.log("motor", "medicao D-08 abertura", level="info", t=t, asOf=q.get("asOf"),
                    price=q.get("price"), open=q.get("open"), low=q.get("low"), high=q.get("high"),
-                   fonte=q.get("source"), openVespera=vesperas.get(t))
+                   fonte=q.get("source"), openVespera=vesperas.get(t),
+                   openIntraday=(intraday.get(t) or {}).get("open"),
+                   barraIntraday=(intraday.get(t) or {}).get("date"))
         n += 1
     return n

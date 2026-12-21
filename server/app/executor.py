@@ -381,11 +381,16 @@ def _medir_abertura(quotes_data, agora) -> None:
         cal = CalendarioPregao()
         dia = agora.astimezone(BRT).date()
         vesperas = {}
+        intraday = {}
         for t in list((quotes_data or {}).keys()):
             vela = executor_estado.vela_do_pregao_anterior(t, dia)
             if isinstance(vela, dict) and _num_ok(vela.get("open")):
                 vesperas[t] = vela["open"]
-        motor_sombra.medir_abertura(quotes_data, agora, cal, vesperas=vesperas)
+            # Só medição (2026-12-21): 1ª barra de 15 min do dia no cache, sem rede.
+            barra = executor_estado.primeira_barra_intraday_do_dia(t, dia)
+            if isinstance(barra, dict) and _num_ok(barra.get("open")):
+                intraday[t] = {"open": barra["open"], "date": barra.get("date")}
+        motor_sombra.medir_abertura(quotes_data, agora, cal, vesperas=vesperas, intraday=intraday)
     except Exception as e:  # noqa: BLE001 - medição nunca derruba o ciclo
         obslog.log("motor", "medir_abertura falhou", level="warn", erro=repr(e))
 

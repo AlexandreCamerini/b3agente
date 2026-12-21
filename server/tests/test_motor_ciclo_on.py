@@ -453,7 +453,9 @@ def test_sombra_somente_nao_usa_getters_nem_rede():
 def test_medir_abertura_uma_vez_com_vesperas(monkeypatch):
     vistos = []
     monkeypatch.setattr(motor_sombra, "medir_abertura",
-                        lambda q, agora, cal, vesperas=None: vistos.append(vesperas))
+                        # 2026-12-21: medir_abertura ganhou `intraday` (só medição, D-08);
+                        # o guardião continua provando vesperas/uma-vez, aceitando o kwarg.
+                        lambda q, agora, cal, vesperas=None, intraday=None: vistos.append(vesperas))
     monkeypatch.setattr(executor_estado, "vela_do_pregao_anterior",
                         lambda t, dia: {"open": 36.0} if t == "PETR4" else None)
     rodar(monkeypatch, [], q=quotes(PETR4=37.4, VALE3=37.4))
@@ -800,3 +802,16 @@ def test_falha_total_ciclo_sinalizar_avisa_sem_nao_executado():
         assert executor.falha_total_ciclo(c, "u1", pos, par, {}) == []
     evs = executor.falha_total_ciclo(c, "u1", pos, par, {})
     assert evs and all("naoExecutado" not in e for e in evs)
+
+
+def test_medir_abertura_passa_intraday_sem_rede(monkeypatch):
+    """2026-12-21: o executor lê a 1ª barra de 15 min do cache e a entrega só como
+    medição; barra sem open válido não entra."""
+    vistos = []
+    monkeypatch.setattr(motor_sombra, "medir_abertura",
+                        lambda q, agora, cal, vesperas=None, intraday=None: vistos.append(intraday))
+    monkeypatch.setattr(executor_estado, "vela_do_pregao_anterior", lambda t, dia: None)
+    monkeypatch.setattr(executor_estado, "primeira_barra_intraday_do_dia",
+                        lambda t, dia: {"open": 37.2, "date": "x"} if t == "PETR4" else {"open": None, "date": "y"})
+    executor._medir_abertura(quotes(PETR4=37.4, VALE3=60.0), AGORA)
+    assert vistos == [{"PETR4": {"open": 37.2, "date": "x"}}]

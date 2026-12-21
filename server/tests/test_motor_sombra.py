@@ -288,3 +288,43 @@ def test_medir_abertura():
     assert ms.medir_abertura(q, AGORA + timedelta(minutes=1), cal) == 2
     assert ms.medir_abertura(q, AGORA.replace(hour=10, minute=21), cal) == 0
     assert ms.medir_abertura(q, datetime(2026, 12, 13, 10, 5, tzinfo=BRT), cal) == 0  # domingo
+
+
+def test_medir_abertura_openintraday_so_medicao():
+    """2026-12-21: openIntraday/barraIntraday entram na linha D-08 sem mudar a
+    contagem nem os demais campos; sem barra = 'None'."""
+    ms._MEDIDOS.clear()
+    cal = CalendarioPregao()
+    q = {"PETR4": {"asOf": 1.0, "price": 37.5, "open": None, "low": 36.9, "high": 37.6, "source": "yahoo"},
+         "VALE3": {"price": 60.0, "source": "yahoo"}}
+    antes = len(_medidas())
+    intra = {"PETR4": {"open": 37.2, "date": "2026-12-14 10:00"}}
+    assert ms.medir_abertura(q, AGORA, cal, vesperas={}, intraday=intra) == 2
+    novos = _medidas()[: len(_medidas()) - antes]
+    por_t = {e["extra"]["t"]: e["extra"] for e in novos}
+    assert por_t["PETR4"]["openIntraday"] == "37.2" and por_t["PETR4"]["barraIntraday"] == "2026-12-14 10:00"
+    assert por_t["PETR4"]["open"] == "None"
+    assert por_t["VALE3"]["openIntraday"] == "None" and por_t["VALE3"]["barraIntraday"] == "None"
+    ms._MEDIDOS.clear()
+    assert ms.medir_abertura(q, AGORA, cal) == 2  # sem o kwarg: retrocompatível
+
+
+def test_primeira_barra_intraday_do_dia(monkeypatch):
+    from datetime import date
+    from app import candle_cache, executor_estado
+    velas = [
+        {"date": "2026-12-14 10:15", "open": 37.4},
+        {"date": "2026-12-11 17:45", "open": 36.0},   # véspera: não conta
+        {"date": "2026-12-14 10:00", "open": 37.2},
+    ]
+    monkeypatch.setattr(candle_cache, "peek",
+                        lambda t, interval="1d": velas if (t, interval) == ("PETR4", "15m") else [])
+    b = executor_estado.primeira_barra_intraday_do_dia("PETR4", date(2026, 12, 14))
+    assert b["open"] == 37.2 and b["date"] == "2026-12-14 10:00"
+    assert executor_estado.primeira_barra_intraday_do_dia("VALE3", date(2026, 12, 14)) is None
+    assert executor_estado.primeira_barra_intraday_do_dia("PETR4", date(2026, 12, 15)) is None
+
+    def _boom(*a, **k):
+        raise RuntimeError("cache ilegível")
+    monkeypatch.setattr(candle_cache, "peek", _boom)
+    assert executor_estado.primeira_barra_intraday_do_dia("PETR4", date(2026, 12, 14)) is None
