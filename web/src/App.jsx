@@ -66,7 +66,7 @@ import { guiaIdDaTelaApp, novaAberturaBoris, ABERTURA_PRIMEIRO_USO } from "./gui
 // carimbo no console: prova de qual build está rodando (device/web)
 try { console.log("[b3] build", BUILD_ID); } catch { /* noop */ }
 import { canAddTicker, canAnalyze, erroDeLimiteWatchlist, limiteDeWatchlist } from "./plan.js";
-import { portfolioMetrics, dayReturnPct, equityCurve, pctDesdeBase, markPrice, sizingPlano, RR_MIN_TXT, historicoEstado, historicoDesatualizado, benchmarkSerie, concentracaoMaxima, qtyLivre, resumoOperacao, setupOperavel, metaDeEntrada, faixaDeLiquidez } from "./finance.js";
+import { portfolioMetrics, dayReturnPct, equityCurve, pctDesdeBase, markPrice, sizingPlano, RR_MIN_TXT, historicoEstado, historicoDesatualizado, benchmarkSerie, concentracaoMaxima, qtyLivre, resumoOperacao, rotuloTipoHistorico, ehVencimentoOpcao, setupOperavel, metaDeEntrada, faixaDeLiquidez } from "./finance.js";
 import * as notify from "./notify.js";
 import { track, setAnalyticsUser, flush as flushAnalytics } from "./analytics.js"; // qa/47 (Fase 2)
 import Boris from "./pet/Boris.jsx";
@@ -2461,7 +2461,7 @@ function EvolucaoScreen({ ctx }) {
             <div style={{ marginTop: "10px" }}>
               {opsHoje.slice(0, 4).map((h, i) => (
                 <div key={i} style={{ display: "flex", gap: "8px", fontFamily: MONO, fontSize: "12px", padding: "5px 0", borderTop: i ? `1px solid ${T.borderFaint}` : "none" }}>
-                  <span style={{ fontWeight: 800, color: h.type === "COMPRA" ? T.positive : T.negative }}>{h.type === "COMPRA" ? "▲" : "▼"}</span>
+                  <span style={{ fontWeight: 800, color: ehVencimentoOpcao(h) ? T.textFaint : (h.type === "COMPRA" ? T.positive : T.negative) }}>{ehVencimentoOpcao(h) ? "◆" : (h.type === "COMPRA" ? "▲" : "▼")}</span>
                   <span style={{ fontWeight: 700 }}>{h.t}</span>
                   <span style={{ color: T.textMuted }}>{h.qty} × R$ {price(h.price)}</span>
                   {h.pnl != null && <span style={{ marginLeft: "auto", fontWeight: 700, color: h.pnl >= 0 ? T.positive : T.negative }}>{moneySigned(h.pnl)}</span>}
@@ -3929,7 +3929,7 @@ function AtivoCard({ vm, contexto = "watchlist", children }) {
                     {os.ops.map((h, i) => (
                       <div key={i} style={{ display: "flex", gap: "8px", alignItems: "center", padding: "6px 0", borderTop: i ? `1px solid ${T.borderFaint}` : "none", fontFamily: MONO, fontSize: "12px" }}>
                         <span style={{ flex: 1.5, color: T.textFaint }}>{String(h.date || "").slice(0, 10)}</span>
-                        <span style={{ flex: 1, fontWeight: 800, color: h.type === "COMPRA" ? T.positive : T.negative }}>{h.type === "COMPRA" ? "▲ compra" : "▼ venda"}</span>
+                        <span style={{ flex: 1, fontWeight: 800, color: ehVencimentoOpcao(h) ? T.textFaint : (h.type === "COMPRA" ? T.positive : T.negative) }}>{ehVencimentoOpcao(h) ? "◆ vencimento" : (h.type === "COMPRA" ? "▲ compra" : "▼ venda")}</span>
                         <span style={{ flex: 0.7, textAlign: "right", color: T.textSecondary }}>{h.qty}</span>
                         <span style={{ flex: 1, textAlign: "right", color: T.textSecondary }}>R$ {price(h.price)}</span>
                         <span style={{ flex: 1, textAlign: "right", fontWeight: 700, color: h.pnl == null ? T.textFaint : h.pnl >= 0 ? T.positive : T.negative }}>{h.pnl == null ? "—" : moneySigned(h.pnl)}</span>
@@ -6492,7 +6492,8 @@ function HistoricoScreen({ ctx }) {
                 <div style={{ display: "flex", gap: "10px", alignItems: "center", padding: "12px 15px", borderBottom: `1px solid ${T.borderFaint}`, fontFamily: MONO, fontSize: "13px" }}>
                   <div style={{ flex: 1.6, color: T.textMuted, fontSize: "12px" }}>{h.date}</div>
                   <div style={{ flex: 1, display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ fontSize: "11px", fontWeight: 700, padding: "3px 7px", borderRadius: "5px", color: rejeitada ? T.textFaint : (h.type === "COMPRA" ? T.positive : T.negative), background: rejeitada ? T.bgPanel : (h.type === "COMPRA" ? T.positiveTint : T.negativeTint) }}>{h.type}</span>
+                    {/* 2026-12-21: vencimento de opção é liquidação do sistema — pill neutra "VENCIMENTO", não compra/venda. */}
+                    <span style={{ fontSize: "11px", fontWeight: 700, padding: "3px 7px", borderRadius: "5px", color: (rejeitada || ehVencimentoOpcao(h)) ? T.textFaint : (h.type === "COMPRA" ? T.positive : T.negative), background: (rejeitada || ehVencimentoOpcao(h)) ? T.bgPanel : (h.type === "COMPRA" ? T.positiveTint : T.negativeTint) }}>{rotuloTipoHistorico(h)}</span>
                     {rejeitada && <span style={{ padding: "3px 9px", borderRadius: "999px", fontSize: "11px", fontWeight: 800, color: T.warn, background: "color-mix(in srgb, " + T.warn + " 14%, transparent)" }}>REJEITADA</span>}
                   </div>
                   <div style={{ flex: 0.9, fontWeight: 700 }}>{h.t}</div>

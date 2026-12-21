@@ -206,6 +206,46 @@ export function concentracaoMaxima(positions, quotes, patr) {
 // camada de UI.
 const nf2 = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+// Liquidação mecânica de opção no vencimento (motivo "vencimento", kind "opcao").
+// Vale para os dois stores (serverStore e deviceStore gravam o mesmo shape).
+export function ehVencimentoOpcao(h) {
+  return !!h && typeof h === "object" && h.kind === "opcao" && h.motivo === "vencimento";
+}
+
+// Rótulo da coluna TIPO no Histórico: vencimento não é compra nem venda escolhida.
+export function rotuloTipoHistorico(h) {
+  return ehVencimentoOpcao(h) ? "VENCIMENTO" : (h && h.type);
+}
+
+// Frase do vencimento. Determinística, derivada de qty/price/pnl já gravados:
+//  - COMPRA (call coberta vendida recomprada): price = intrínseco; pnl = (prêmio − intrínseco) × qty,
+//    logo prêmio recebido = pnl + intrínseco × qty.
+//  - VENDA (put de proteção / opção comprada): price = intrínseco; pnl negativo com intrínseco 0 = prêmio pago perdido.
+// Sem exercício simulado: a posição de ações nunca é tocada (D-2, store.py).
+function resumoVencimentoOpcao(h, intrinseco) {
+  const qty = Number(h.qty);
+  const pnl = Number(h.pnl);
+  const temPnl = h.pnl != null && isFinite(pnl);
+  const abs = (v) => nf2.format(Math.abs(v));
+  const base = `A opção ${h.t} (${h.qty}) venceu`;
+  if (h.type === "COMPRA") {
+    if (intrinseco === 0) {
+      if (!temPnl) return `${base} sem valor.`;
+      return `${base} sem valor. O prêmio recebido, R$ ${abs(pnl)}, ficou integralmente com você (resultado realizado, simulado).`;
+    }
+    const fim = `${base} dentro do dinheiro e foi recomprada pelo valor intrínseco de R$ ${nf2.format(intrinseco)} por ação (sem exercício simulado)`;
+    if (!temPnl) return `${fim}.`;
+    return pnl >= 0 ? `${fim}, com lucro de R$ ${abs(pnl)}.` : `${fim}, com prejuízo de R$ ${abs(pnl)}.`;
+  }
+  if (intrinseco === 0) {
+    if (!temPnl || pnl >= 0) return `${base} sem valor.`;
+    return `${base} sem valor. O prêmio pago, R$ ${abs(pnl)}, foi a perda total desta posição (resultado realizado, simulado).`;
+  }
+  const fim = `${base} e foi liquidada pelo valor intrínseco de R$ ${nf2.format(intrinseco)} por ação`;
+  if (!temPnl) return `${fim}.`;
+  return pnl >= 0 ? `${fim}, com lucro de R$ ${abs(pnl)}.` : `${fim}, com prejuízo de R$ ${abs(pnl)}.`;
+}
+
 export function resumoOperacao(h) {
   if (!h || typeof h !== "object") return null;
   // Entrada REJEITADA já tem sua própria linha ("Rejeitada: ...") no
@@ -218,6 +258,12 @@ export function resumoOperacao(h) {
   const precoNum = Number(h.price);
   if (h.price == null || !isFinite(precoNum)) return null;
   const precoTxt = nf2.format(precoNum);
+
+  // 2026-12-21 (opções vencidas): liquidação de opção por vencimento é evento de
+  // calendário, não ordem: "Comprou 1000 PETRL518 a R$ 0,00" (recompra sintética a
+  // zero da call vendida que venceu sem valor) confundia com o incidente do "COMPRA a
+  // R$ 0,00". Só LEITURA do que o motor já gravou (qty/price/pnl); nenhum campo novo.
+  if (ehVencimentoOpcao(h)) return resumoVencimentoOpcao(h, precoNum);
 
   if (h.type === "COMPRA") {
     return `Comprou ${h.qty} ${h.t} a R$ ${precoTxt}.`;
