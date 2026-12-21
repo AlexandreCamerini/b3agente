@@ -131,12 +131,52 @@ def test_sem_candle_do_vencimento_nao_liquida_e_avisa_uma_vez(monkeypatch, snap)
     assert len(avisos) == 1 and "None" not in avisos[0]["text"] and "16/10" in avisos[0]["text"]
 
 
-# ---- 8: ADR-004 -------------------------------------------------------------
-def test_provedor_degradado_nao_liquida_mesmo_com_candle(monkeypatch):
-    fixar_instante(monkeypatch, datetime(2026, 10, 16, 18, 5, tzinfo=BRT))  # revisão 2026-12-11: corte AFTER_FIM 18:00 (era 17:00)
+# ---- 8: ADR-004 (revisto em 2026-12-21: opções vencidas não liquidadas) -----
+# REVERSÃO DELIBERADA do guardião `test_provedor_degradado_nao_liquida_mesmo_com_candle`.
+# A cadeia de um vencimento que já passou não existe nos provedores (mydata: "Vencimento X
+# não está disponível"; sem cota idem), então exigir `providerStatus == "ok"` descartava a
+# vencida em silêncio. O preço do intrínseco é só o fechamento diário (R7); o fail-closed
+# agora é o candle (teste 7). Cadeia degradada segue bloqueando stop/alvo (teste 8c).
+@pytest.mark.parametrize("payload", ["degraded", None], ids=["degradado", "sem-payload"])
+def test_provedor_degradado_liquida_vencida_pelo_candle(monkeypatch, payload):
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 18, 5, tzinfo=BRT))
     c = _conn()
     _lastreada(c)
-    p = _payload("PETR4", SEXTA_VENC, "PETRG380", 3.0, 41.0)
+    p = None
+    if payload:
+        p = _payload("PETR4", SEXTA_VENC, "PETRG380", 3.0, 41.0)
+        p["providerStatus"] = payload
+    r = _run(c, _getter({("PETR4", SEXTA_VENC): p}, []), _snap(41.0))
+    assert r["executed"] == 1 and store.get(c, "optionPositions", user_id="u1") == []
+
+
+def test_provedor_degradado_liquida_vencida_legada_pelo_candle(monkeypatch):
+    fixar_instante(monkeypatch, datetime(2026, 10, 19, 10, 5, tzinfo=BRT))
+    c = _conn()
+    _seed(c, opts=[_legado()])
+    p = _payload("PETR4", SEXTA_VENC, "PETRH380", 3.0, 99.0)
+    p["providerStatus"] = "degraded"
+    r = _run(c, _getter({("PETR4", SEXTA_VENC): p}, []), _snap(41.0))
+    assert r["executed"] == 1
+    h = store.get(c, "history", user_id="u1")[0]
+    assert h["motivo"] == "vencimento" and h["price"] == 3.0   # intrínseco 41-38, não a cadeia
+
+
+def test_provedor_degradado_vencida_sem_candle_segue_fail_closed(monkeypatch):
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 18, 5, tzinfo=BRT))
+    c = _conn()
+    _lastreada(c)
+    r = _run(c, _getter({("PETR4", SEXTA_VENC): None}, []), _snap(41.0, "2026-10-15"))
+    assert r["executed"] == 0 and len(store.get(c, "optionPositions", user_id="u1")) == 1
+
+
+def test_8c_provedor_degradado_antes_do_corte_nao_avalia_stop(monkeypatch):
+    """ADR-004 preservado para o que NÃO é liquidação: dia do vencimento, 10:30, cadeia
+    degradada → stop de prêmio não é avaliado (mesmo com prêmio abaixo do stop)."""
+    fixar_instante(monkeypatch, datetime(2026, 10, 16, 10, 30, tzinfo=BRT))
+    c = _conn()
+    _seed(c, opts=[_legado(stop=2.0)])
+    p = _payload("PETR4", SEXTA_VENC, "PETRH380", 1.5, 41.0)
     p["providerStatus"] = "degraded"
     r = _run(c, _getter({("PETR4", SEXTA_VENC): p}, []), _snap(41.0))
     assert r["executed"] == 0 and len(store.get(c, "optionPositions", user_id="u1")) == 1

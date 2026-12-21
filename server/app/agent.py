@@ -815,14 +815,23 @@ async def _avaliar_opcoes(conn, scope, ag, par, option_quotes_getter, executed: 
     quotes = await _option_quotes(option_quotes_getter, opts)
     for pos in list(opts):
         payload = quotes.get((pos.get("underlying"), pos.get("expiration")))
-        # ADR-004: sem cotação confiável, nem liquida por vencimento nem avalia
-        # stop/alvo neste ciclo — o mesmo tratamento best-effort que ação já tem
-        # para "sem cotação"; tenta de novo no próximo ciclo.
-        if not payload or payload.get("providerStatus") != "ok":
-            continue
         exp = pos.get("expiration")
         venceu = bool(exp) and str(exp) <= hoje
         liquidavel = venceu and vencimento_liquidavel(str(exp), _agora)
+        # ADR-004: sem cotação confiável da cadeia, não avalia stop/alvo neste
+        # ciclo — o mesmo tratamento best-effort que ação já tem para "sem
+        # cotação"; tenta de novo no próximo ciclo.
+        # 2026-12-21 (opções vencidas não liquidadas): a LIQUIDAÇÃO por vencimento
+        # NÃO depende da cadeia. O preço do intrínseco é o fechamento diário do
+        # ativo-objeto (R7, `_fechamento_vencimento`, fail-closed sem o candle) e a
+        # cadeia de um vencimento que já passou não existe nos provedores (mydata:
+        # "Vencimento X não está disponível"; sem cota idem). Exigir
+        # `providerStatus == "ok"` aqui descartava a vencida em silêncio, ciclo
+        # após ciclo. Só a avaliação de stop/alvo (posição NÃO liquidável) segue
+        # exigindo cadeia ok.
+        if not liquidavel and (not payload or payload.get("providerStatus") != "ok"):
+            continue
+        payload = payload or {}
         ref = None
         if liquidavel:
             # R7 (261211-psj, 2026-12-11): o preço de referência do intrínseco é o
