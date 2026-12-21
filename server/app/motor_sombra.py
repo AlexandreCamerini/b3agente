@@ -262,37 +262,54 @@ def registrar(conn, escopo, linhas, agora) -> bool:
 
 # ------------------------------------------------------------- medição D-08 ---
 _MEDIDOS: set = set()
-_JANELA_MIN = 20
+_ULTIMO: dict = {}      # t -> assinatura da última linha pós-janela (só loga se mudar)
+_JANELA_MIN = 20        # janela original: uma linha por ticker por minuto
+_ESTENDIDA_MIN = 90     # 2026-12-21: depois da janela, até 11:30 BRT, só quando o estado muda
 
 
 def medir_abertura(quotes_data, agora, cal, *, vesperas=None, intraday=None) -> int:
-    """D-08: uma linha de obslog por ticker por minuto, nos 20 min iniciais do
-    contínuo, com asOf/price/open/low/high/fonte/openVespera e, só como medição
-    (2026-12-21), openIntraday/barraIntraday (open e `date` da 1ª barra de 15 min
-    do dia no cache; None = ainda sem barra). Sem requisição:
-    recebe o dict de cotações pronto. A leitura desta medição está no runbook
-    (53-12). Devolve quantas linhas logou."""
+    """D-08: linhas de obslog com asOf/price/open/low/high/fonte/openVespera e, só
+    como medição (2026-12-21), openIntraday/barraIntraday (open e `date` da 1ª barra
+    de 15 min do dia no cache; None = ainda sem barra) e minDesdeAbertura.
+    Nos 20 min iniciais do contínuo: uma linha por ticker por minuto. Depois da
+    janela, até `_ESTENDIDA_MIN` min (11:30 BRT), uma linha por ticker só quando
+    open/openIntraday/barraIntraday/fonte mudam, para ler a hora em que o open do
+    dia chega sem ruído (pedido do Alex, 2026-12-21; D-08 de 21/12 parou às 10:16
+    com open do dia em 2 de 8 tickers). Sem requisição: recebe o dict de cotações
+    pronto. A leitura desta medição está no runbook (53-12). Devolve quantas
+    linhas logou."""
     try:
         d = agora.astimezone(BRT).date()
         ini = cal.inicio_continuo(d)
     except Exception:  # noqa: BLE001
         return 0
-    if ini is None or not (ini <= agora < ini + timedelta(minutes=_JANELA_MIN)):
+    if ini is None or not (ini <= agora < ini + timedelta(minutes=_ESTENDIDA_MIN)):
         return 0
+    na_janela = agora < ini + timedelta(minutes=_JANELA_MIN)
+    min_desde = int((agora - ini).total_seconds() // 60)
     minuto = agora.astimezone(BRT).strftime("%Y-%m-%dT%H:%M")
     for k in [k for k in _MEDIDOS if not k[1].startswith(d.isoformat())]:
         _MEDIDOS.discard(k)
+    if not na_janela and _ULTIMO.get("_dia") != d.isoformat():
+        _ULTIMO.clear()
+        _ULTIMO["_dia"] = d.isoformat()
     vesperas = vesperas or {}
     intraday = intraday or {}
     n = 0
     for t, q in (quotes_data or {}).items():
         if not isinstance(q, dict) or (t, minuto) in _MEDIDOS:
             continue
+        intra = intraday.get(t) or {}
+        if not na_janela:
+            assinatura = (q.get("open"), intra.get("open"), intra.get("date"), q.get("source"))
+            if _ULTIMO.get(t) == assinatura:
+                continue
+            _ULTIMO[t] = assinatura
         _MEDIDOS.add((t, minuto))
         obslog.log("motor", "medicao D-08 abertura", level="info", t=t, asOf=q.get("asOf"),
                    price=q.get("price"), open=q.get("open"), low=q.get("low"), high=q.get("high"),
                    fonte=q.get("source"), openVespera=vesperas.get(t),
-                   openIntraday=(intraday.get(t) or {}).get("open"),
-                   barraIntraday=(intraday.get(t) or {}).get("date"))
+                   openIntraday=intra.get("open"), barraIntraday=intra.get("date"),
+                   minDesdeAbertura=min_desde, naJanela=na_janela)
         n += 1
     return n

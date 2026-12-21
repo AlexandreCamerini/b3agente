@@ -286,8 +286,14 @@ def test_medir_abertura():
     assert por_t["VALE3"]["open"] == "None" and por_t["VALE3"]["openVespera"] == "None"
     assert ms.medir_abertura(q, AGORA, cal) == 0  # mesmo minuto
     assert ms.medir_abertura(q, AGORA + timedelta(minutes=1), cal) == 2
-    assert ms.medir_abertura(q, AGORA.replace(hour=10, minute=21), cal) == 0
+    # 2026-12-21 (reversão deliberada do guardião dos 20 min, pedido do Alex): depois da
+    # janela a medição continua, mas só quando o estado muda (ver teste abaixo): a 1ª
+    # linha pós-janela de cada ticker sai, a repetição sem mudança não.
+    ms._ULTIMO.clear()
+    assert ms.medir_abertura(q, AGORA.replace(hour=10, minute=21), cal) == 2
+    assert ms.medir_abertura(q, AGORA.replace(hour=10, minute=22), cal) == 0
     assert ms.medir_abertura(q, datetime(2026, 12, 13, 10, 5, tzinfo=BRT), cal) == 0  # domingo
+    assert ms.medir_abertura(q, AGORA.replace(hour=11, minute=31), cal) == 0  # além das 11:30
 
 
 def test_medir_abertura_openintraday_so_medicao():
@@ -307,6 +313,29 @@ def test_medir_abertura_openintraday_so_medicao():
     assert por_t["VALE3"]["openIntraday"] == "None" and por_t["VALE3"]["barraIntraday"] == "None"
     ms._MEDIDOS.clear()
     assert ms.medir_abertura(q, AGORA, cal) == 2  # sem o kwarg: retrocompatível
+
+
+def test_medir_abertura_depois_da_janela_so_quando_muda():
+    """2026-12-21: depois dos 20 min, até 11:30 BRT, uma linha por ticker só quando
+    open/openIntraday/barraIntraday/fonte mudam; carrega minDesdeAbertura."""
+    ms._MEDIDOS.clear()
+    ms._ULTIMO.clear()
+    cal = CalendarioPregao()
+    q = {"PETR4": {"price": 37.5, "open": None, "source": "yahoo"}}
+    antes = len(_medidas())
+    assert ms.medir_abertura(q, AGORA.replace(minute=25), cal) == 1   # 1ª pós-janela
+    assert ms.medir_abertura(q, AGORA.replace(minute=26), cal) == 0   # sem mudança
+    q["PETR4"]["open"] = 37.0
+    assert ms.medir_abertura(q, AGORA.replace(minute=27), cal) == 1   # open chegou
+    intra = {"PETR4": {"open": 37.0, "date": "2026-12-14 10:00"}}
+    assert ms.medir_abertura(q, AGORA.replace(minute=40), cal, intraday=intra) == 1  # barra chegou
+    assert ms.medir_abertura(q, AGORA.replace(minute=41), cal, intraday=intra) == 0
+    novos = _medidas()[: len(_medidas()) - antes]
+    ex = [e["extra"] for e in reversed(novos)]
+    assert [e["minDesdeAbertura"] for e in ex] == ["25", "27", "40"]
+    assert ex[0]["naJanela"] == "False" and ex[2]["barraIntraday"] == "2026-12-14 10:00"
+    assert ms.medir_abertura(q, AGORA.replace(hour=11, minute=29), cal, intraday={}) == 1  # ainda dentro
+    assert ms.medir_abertura(q, AGORA.replace(hour=11, minute=30), cal, intraday=intra) == 0  # fora
 
 
 def test_primeira_barra_intraday_do_dia(monkeypatch):
