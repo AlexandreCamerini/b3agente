@@ -59,6 +59,7 @@ from . import curadoria_narrativa  # Fase 30 (Plano 03): camada fina de LLM sobr
 from .options_quant import FAIXA_DIFICIL, FAIXA_SEM_MERCADO, faixa_de_liquidez, historical_volatility, liquidity_score  # quick 260908-ldg: gate de liquidez em três faixas; historical_volatility (Fase 39/D-08): fallback lazy de vol para o piso da curadoria
 from . import marcos_servico  # Fase 50: I/O fino em volta do motor puro de marcos
 from . import skill_ref  # Fase 14 (Plano 03): frase canônica da proposta lastreada por modo
+from . import cao_de_guarda  # incidente 2026-12-22: laço travado imprime a pilha e sai (Railway religa)
 from . import despertador, frescor, motor_insumos  # Fase 53 (D-06/D-07): gatilhos HTTP só acordam o laço em on
 from .calendario_pregao import CalendarioPregao  # Fase 53 (H-03/H-04): calendário de runtime p/ validar ao salvar
 
@@ -6122,6 +6123,12 @@ async def _start_agent_scheduler():
                 obslog.log("auth", "purga de sessões falhou: " + str(e), level="error")
             await asyncio.sleep(24 * 3600)
     asyncio.get_event_loop().create_task(_session_gc())
+    # Cão de guarda (incidente 2026-12-22): por último, com o app já de pé. Só liga
+    # no Railway; a referência fica em app.state para a tarefa não ser coletada.
+    _limite_cao = cao_de_guarda.limite_s()
+    if _limite_cao > 0:
+        app.state.cao_de_guarda = asyncio.get_event_loop().create_task(cao_de_guarda.vigiar(_limite_cao))
+        obslog.log("agent", f"cao-de-guarda: ligado, limite={_limite_cao:.0f}s")
 
 
 # ---- Instalar o iOS Ad Hoc via link (fora do TestFlight) — 2026-08-01 ------
