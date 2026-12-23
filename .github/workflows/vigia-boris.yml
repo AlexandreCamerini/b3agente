@@ -1,0 +1,38 @@
+# Vigia externo do Boris+ (incidente de 2026-12-22): roda FORA do Railway e avisa
+# por issue quando /api/health deixa de responder. Lógica em scripts/vigia_boris.py.
+#
+# - Custo zero: runner padrão em repositório público não consome minutos pagos.
+# - O GitHub não garante o horário do `schedule`: pode atrasar ou pular rodada em
+#   pico de carga. É aviso em minutos, não em segundos.
+# - Só passa a rodar quando estiver na branch padrão, e o GitHub desliga o
+#   agendamento após 60 dias sem atividade no repositório.
+# - Falha do PRÓPRIO vigia (API do GitHub fora, permissão) deixa a rodada vermelha.
+name: vigia-boris
+
+on:
+  schedule:
+    - cron: "3-59/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: vigia-boris
+  cancel-in-progress: false
+
+jobs:
+  vigia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/vigia_boris.py
+          sparse-checkout-cone-mode: false
+      - name: checar o Boris
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/vigia_boris.py
