@@ -92,6 +92,8 @@ Em **Settings → Variables** do serviço:
   - `B3_INTRADAY_PERIOD` — janela buscada (`1mo` default | `5d`; fora da
     matriz legal do ADR-002 cai no default com log).
   - O intervalo (15m) é CANÔNICO (ADR-002 Decisão 5) e não tem variável.
+- **`B3_FITA_1M`** (padrão ausente = desligada) — `sombra` mede stop/alvo por
+  barras de 1 minuto e só grava log; ver `docs/OPERACAO-fita-1m.md`.
 - **`B3_GATED_HOSTS`** (F4 completo, 2026-08-02) — domínios (separados por
   vírgula) onde o cadastro é OBRIGATÓRIO (sem modo convidado). Vazio por
   default: ninguém é afetado. Ex.: `B3_GATED_HOSTS=boris.semente.dev`. A URL do
