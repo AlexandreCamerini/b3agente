@@ -2795,6 +2795,11 @@ async def scheduler_loop(conn, quotes_getter, notify_push=None, interval_s: int 
         except Exception as e:  # noqa: BLE001
             print(f"[agent] laço: {e}")
         _gravar_ultimo_tick(conn)  # D-12: vivacidade global, todos os modos, também com once
+        # Fita de 1 minuto em sombra (`B3_FITA_1M`, padrão off = no-op). Por ÚLTIMO e
+        # fora do gate de pregão de propósito: não atrasa stop/alvo e ainda avalia as
+        # barras do fim do contínuo, que chegam 15 min depois. Só mede; nunca levanta.
+        from . import fita_1m  # import local: sem ciclo de import
+        await fita_1m.maybe_run(conn, intraday_fetch)
         if once:
             despertador.desregistrar()
             return
